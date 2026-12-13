@@ -1,0 +1,42 @@
+name: Preview critical tests
+
+# Runs the critical suite against every successful Vercel *preview* deployment.
+# Previews get their own Neon branch (migrated in the build), so this also proves
+# the preview's isolated database is reachable and migrated.
+on:
+  deployment_status:
+
+permissions:
+  contents: read
+
+jobs:
+  critical:
+    name: Critical tests on preview
+    if: >-
+      github.event.deployment_status.state == 'success' &&
+      contains(github.event.deployment.environment, 'Preview')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.deployment.sha }}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Critical path tests against preview
+        run: pnpm test:critical
+        env:
+          BASE_URL: ${{ github.event.deployment_status.environment_url || github.event.deployment_status.target_url }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: preview-playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7

@@ -26,5 +26,5 @@
       "persistent": true
     }
   },
-  "globalPassThroughEnv": ["PORT", "BASE_URL", "CI"]
+  "globalPassThroughEnv": ["BASE_URL", "CI", "PORT", "VERCEL_AUTOMATION_BYPASS_SECRET"]
 }
