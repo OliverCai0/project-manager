@@ -11,6 +11,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@pm/db": "workspace:*",
     "@pm/shared": "workspace:*",
     "drizzle-orm": "0.45.4",

@@ -135,6 +135,16 @@ export class PmClient {
     return (await this.req<{ issues: Issue[] }>("GET", `/apps/${encodeURIComponent(appKey)}/issues${qs}`))
       .issues;
   }
+  /** Issues ready to start: todo, unassigned (or assigned to `assignee`), all blockers done. */
+  async listReadyIssues(appKey: string, q: { assignee?: string; limit?: number } = {}) {
+    const params = new URLSearchParams();
+    if (q.assignee) params.set("assignee", q.assignee);
+    if (q.limit) params.set("limit", String(q.limit));
+    const qs = params.size ? `?${params}` : "";
+    return (
+      await this.req<{ issues: Issue[] }>("GET", `/apps/${encodeURIComponent(appKey)}/issues/ready${qs}`)
+    ).issues;
+  }
   getIssue(ref: string) {
     return this.req<Issue>("GET", `/issues/${encodeURIComponent(ref)}`);
   }

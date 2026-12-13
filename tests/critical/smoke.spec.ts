@@ -25,6 +25,14 @@ test.describe("api", () => {
     else expect([401, 500]).toContain(res.status());
   });
 
+  test("MCP endpoint requires authentication", async ({ request }) => {
+    const res = await request.post("/api/v1/mcp", {
+      headers: { accept: "application/json, text/event-stream", "content-type": "application/json" },
+      data: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+    });
+    expect(res.status()).toBe(401);
+  });
+
   test("unknown routes return JSON 404", async ({ request }) => {
     const res = await request.get("/api/v1/does-not-exist");
     expect([401, 404]).toContain(res.status());

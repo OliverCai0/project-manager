@@ -13,6 +13,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { Hono, type MiddlewareHandler } from "hono";
 import type { ZodType } from "zod";
 import { ApiError, fromZod } from "./errors";
+import { handleMcpRequest } from "./mcp";
 import { hasScope, type Principal } from "./principal";
 import { listIssueActivity } from "./services/activity";
 import { createApp as createAppRecord, getAppByKey, listApps, updateApp } from "./services/apps";
@@ -23,12 +24,14 @@ import {
   listComments,
   listDependencies,
   listIssues,
+  listReadyIssues,
   removeDependency,
   resolveIssue,
   updateIssue,
 } from "./services/issues";
+import { API_VERSION } from "./version";
 
-export const API_VERSION = "0.1.0";
+export { API_VERSION } from "./version";
 
 export interface CreateApiOptions {
   /** Returns the DB lazily so routes that don't need it (health) work without DATABASE_URL. */
@@ -138,6 +141,15 @@ export function createApi(opts: CreateApiOptions) {
     return c.json({ issues: await listIssues(opts.getDb(), c.req.param("key"), q) });
   });
 
+  app.get("/apps/:key/issues/ready", read, async (c) => {
+    const limit = Number(c.req.query("limit") ?? 20);
+    const issues = await listReadyIssues(opts.getDb(), c.req.param("key"), {
+      assignee: c.req.query("assignee"),
+      limit: Number.isFinite(limit) ? Math.min(Math.max(limit, 1), 50) : 20,
+    });
+    return c.json({ issues });
+  });
+
   app.post("/apps/:key/issues", write, async (c) => {
     const input = parse(CreateIssueInput, await jsonBody(c));
     return c.json(await createIssue(opts.getDb(), c.get("principal").id, c.req.param("key"), input), 201);
@@ -189,6 +201,9 @@ export function createApi(opts: CreateApiOptions) {
     const issue = await resolveIssue(opts.getDb(), c.req.param("ref"));
     return c.json({ activity: await listIssueActivity(opts.getDb(), issue.id) });
   });
+
+  // ---- MCP (Streamable HTTP, stateless). Scopes are enforced per tool. ----
+  app.all("/mcp", async (c) => handleMcpRequest(c.req.raw, opts.getDb(), c.get("principal")));
 
   return app;
 }

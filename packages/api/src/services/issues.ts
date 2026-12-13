@@ -61,6 +61,39 @@ export async function listIssues(db: Db, appKey: string, q: ListIssuesQuery): Pr
   return rows.map((i) => toDto(i, app.key));
 }
 
+/**
+ * Issues an agent can start now: state `todo`, unassigned (or assigned to `assignee`),
+ * and every blocking dependency is `done` or `cancelled`. Ordered by priority then age.
+ */
+export async function listReadyIssues(
+  db: Db,
+  appKey: string,
+  opts: { assignee?: string; limit?: number } = {},
+): Promise<IssueDto[]> {
+  const app = await getAppByKey(db, appKey);
+  const assigneeCond = opts.assignee
+    ? sql`(${issues.assignee} is null or ${issues.assignee} = ${opts.assignee})`
+    : sql`${issues.assignee} is null`;
+  const rows = await db
+    .select()
+    .from(issues)
+    .where(
+      and(
+        eq(issues.appId, app.id),
+        eq(issues.state, "todo"),
+        assigneeCond,
+        sql`not exists (
+          select 1 from issue_dependencies d
+          join issues b on b.id = d.blocked_by_id
+          where d.issue_id = ${issues.id} and b.state not in ('done', 'cancelled')
+        )`,
+      ),
+    )
+    .orderBy(sql`case when ${issues.priority} = 0 then 5 else ${issues.priority} end`, asc(issues.number))
+    .limit(opts.limit ?? 20);
+  return rows.map((i) => toDto(i, app.key));
+}
+
 async function resolveParentId(db: Db, appId: string, parentRef: string | null | undefined, selfId?: string) {
   if (parentRef === undefined) return undefined;
   if (parentRef === null) return null;
