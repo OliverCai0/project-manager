@@ -25,5 +25,6 @@
       "cache": false,
       "persistent": true
     }
-  }
+  },
+  "globalPassThroughEnv": ["PORT", "BASE_URL", "CI"]
 }

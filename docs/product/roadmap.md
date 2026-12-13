@@ -2,7 +2,7 @@
 
 Status legend: ✅ done · 🚧 in progress · ⏳ next · 💤 later
 
-## Phase 0 — Foundations 🚧
+## Phase 0 — Foundations ✅
 
 - ✅ Monorepo (pnpm + Turborepo), Biome, TypeScript strict
 - ✅ DB schema + migrations: apps, issues, dependencies, comments, activity, api_tokens
@@ -11,8 +11,10 @@ Status legend: ✅ done · 🚧 in progress · ⏳ next · 💤 later
 - ✅ Next.js shell with GitHub sign-in (owner allowlist) and an issue list
 - ✅ Validation harness: Vitest + PGlite (real migrations), Playwright critical suite, migration drift check, gitleaks
 - ✅ GitHub Actions CI
-- ⏳ Vercel project + Neon database + env vars; first production deploy
-- ⏳ Branch protection on `main` requiring CI
+- ✅ Vercel project (`project-manager`, Hobby) + Neon (`project-manager-db`, iad1); migrations run in production builds
+- ⏳ GitHub OAuth App for owner sign-in (needs owner)
+- ⏳ Neon branch-per-preview so previews get their own DB (then set `MIGRATE_ON_PREVIEW=true`)
+- ✅ Branch protection on `main`: PR + CI + secret scan required, linear history
 
 ## Phase 1 — Task system MVP (dogfood) ⏳
 
