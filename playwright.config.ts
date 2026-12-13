@@ -4,6 +4,8 @@ import { E2E_AUTH_SECRET, E2E_OWNER } from "./tests/critical/auth";
 const PORT = Number(process.env.PORT ?? 3100);
 /** Set BASE_URL to run the critical suite against a deployed (e.g. Vercel preview) URL. */
 const externalBaseUrl = process.env.BASE_URL;
+/** Lets CI reach Vercel previews behind Deployment Protection (header + cookie for browser navigations). */
+const bypassSecret = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
 
 export default defineConfig({
   testDir: "./tests/critical",
@@ -15,6 +17,10 @@ export default defineConfig({
   use: {
     baseURL: externalBaseUrl ?? `http://localhost:${PORT}`,
     trace: "retain-on-failure",
+    extraHTTPHeaders:
+      externalBaseUrl && bypassSecret
+        ? { "x-vercel-protection-bypass": bypassSecret, "x-vercel-set-bypass-cookie": "true" }
+        : undefined,
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: externalBaseUrl
