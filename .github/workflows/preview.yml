@@ -1,25 +1,38 @@
 name: Preview critical tests
 
 # Runs the critical suite against every successful Vercel *preview* deployment.
-# Previews get their own Neon branch (migrated in the build), so this also proves
-# the preview's isolated database is reachable and migrated.
+# Previews get their own Neon branch (migrated in the build), so this also proves the
+# preview's isolated database is reachable and migrated.
+#
+# Vercel sends `repository_dispatch` events when a deployment changes state. GitHub only runs
+# repository_dispatch workflows from the default branch, so this file takes effect once on main.
+# The result is reported back to the PR's commit as the "Preview critical tests" status.
 on:
-  deployment_status:
+  repository_dispatch:
+    types: [vercel.deployment.success]
 
 permissions:
   contents: read
+  statuses: write
 
 jobs:
   critical:
     name: Critical tests on preview
-    if: >-
-      github.event.deployment_status.state == 'success' &&
-      contains(github.event.deployment.environment, 'Preview')
+    if: github.event.client_payload.environment == 'preview'
     runs-on: ubuntu-latest
+    env:
+      SHA: ${{ github.event.client_payload.git.sha }}
+      PREVIEW_URL: ${{ github.event.client_payload.url }}
+      GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Mark pending on the PR commit
+        run: |
+          gh api "repos/${{ github.repository }}/statuses/$SHA" -f state=pending \
+            -f context="Preview critical tests" -f description="Running against $PREVIEW_URL" \
+            -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.deployment.sha }}
+          ref: ${{ github.event.client_payload.git.sha }}
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -28,10 +41,17 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium
       - name: Critical path tests against preview
-        run: pnpm test:critical
+        run: |
+          case "$PREVIEW_URL" in https://*) BASE_URL="$PREVIEW_URL" ;; *) BASE_URL="https://$PREVIEW_URL" ;; esac
+          BASE_URL="$BASE_URL" pnpm test:critical
         env:
-          BASE_URL: ${{ github.event.deployment_status.environment_url || github.event.deployment_status.target_url }}
           VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+      - name: Report result on the PR commit
+        if: always()
+        run: |
+          if [ "${{ job.status }}" = "success" ]; then S=success; D="Critical suite passed on preview"; else S=failure; D="Critical suite failed on preview"; fi
+          gh api "repos/${{ github.repository }}/statuses/$SHA" -f state=$S -f context="Preview critical tests" \
+            -f description="$D" -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
