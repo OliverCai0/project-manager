@@ -20,8 +20,8 @@ test.describe("api", () => {
 
   test("protected endpoints reject invalid tokens", async ({ request }) => {
     const res = await request.get("/api/v1/apps", { headers: { authorization: "Bearer pm_invalid" } });
-    // 401 when the DB is reachable; 500 is NOT acceptable in deployed environments.
-    if (process.env.BASE_URL) expect(res.status()).toBe(401);
+    // 401 whenever a DB is reachable (deployments, CI); 500 only tolerated for DB-less local runs.
+    if (process.env.BASE_URL || process.env.DATABASE_URL) expect(res.status()).toBe(401);
     else expect([401, 500]).toContain(res.status());
   });
 

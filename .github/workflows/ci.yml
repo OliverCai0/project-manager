@@ -29,6 +29,17 @@ jobs:
     name: Lint, typecheck, test, build
     # Switch to [self-hosted, mac-local] only if this repo becomes private.
     runs-on: ubuntu-latest
+    services:
+      # Disposable Postgres for signed-in critical tests (never a real database).
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: pm_e2e
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -56,8 +67,10 @@ jobs:
         run: pnpm build
       - name: Install Playwright browser
         run: pnpm exec playwright install --with-deps chromium
-      - name: Critical path tests
+      - name: Critical path tests (anonymous + signed-in)
         run: pnpm test:critical
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/pm_e2e
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
