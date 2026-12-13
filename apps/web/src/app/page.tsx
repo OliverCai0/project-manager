@@ -2,7 +2,7 @@ import { listApps, listIssues } from "@pm/api";
 import { getDb } from "@pm/db";
 import type { IssueState } from "@pm/shared";
 import { redirect } from "next/navigation";
-import { auth, signOut } from "@/auth";
+import { getOwnerLogin, signOut } from "@/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -19,8 +19,8 @@ const STATE_STYLE: Record<IssueState, string> = {
 const PRIORITY_LABEL = ["—", "Urgent", "High", "Medium", "Low"];
 
 export default async function Home() {
-  const session = await auth();
-  if (!session?.user?.login) redirect("/signin");
+  const login = await getOwnerLogin();
+  if (!login) redirect("/signin");
 
   const db = getDb();
   const apps = await listApps(db);
@@ -36,7 +36,7 @@ export default async function Home() {
             await signOut({ redirectTo: "/signin" });
           }}
         >
-          <span className="mr-3 text-sm text-neutral-400">{session.user.login}</span>
+          <span className="mr-3 text-sm text-neutral-400">{login}</span>
           <button type="submit" className="text-sm text-neutral-400 hover:text-neutral-100">
             Sign out
           </button>

@@ -1,6 +1,6 @@
 import { createApi } from "@pm/api";
 import { getDb } from "@pm/db";
-import { auth } from "@/auth";
+import { getOwnerLogin } from "@/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -9,8 +9,7 @@ const api = createApi({
   basePath: "/api/v1",
   // Browser requests from the signed-in owner get full access; agents use Bearer tokens.
   getSessionPrincipal: async () => {
-    const session = await auth();
-    const login = session?.user?.login;
+    const login = await getOwnerLogin();
     return login ? { id: `user:${login}`, kind: "user", scopes: ["admin"] } : null;
   },
 });

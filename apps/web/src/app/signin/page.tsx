@@ -1,9 +1,8 @@
 import { redirect } from "next/navigation";
-import { auth, signIn } from "@/auth";
+import { getOwnerLogin, signIn } from "@/auth";
 
 export default async function SignInPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
-  const session = await auth();
-  if (session?.user?.login) redirect("/");
+  if (await getOwnerLogin()) redirect("/");
   const { error } = await searchParams;
 
   return (

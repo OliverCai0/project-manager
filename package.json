@@ -21,9 +21,12 @@
     "prepare": "git config core.hooksPath .githooks || true"
   },
   "devDependencies": {
+    "@auth/core": "0.41.3",
     "@biomejs/biome": "2.6.11",
     "@playwright/test": "1.66.0",
     "@types/node": "^24.0.0",
+    "@types/pg": "^8.23.1",
+    "pg": "8.23.1",
     "turbo": "2.11.14",
     "typescript": "6.0.3"
   },

@@ -1,4 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
+import { E2E_AUTH_SECRET, E2E_OWNER } from "./tests/critical/auth";
 
 const PORT = Number(process.env.PORT ?? 3100);
 /** Set BASE_URL to run the critical suite against a deployed (e.g. Vercel preview) URL. */
@@ -6,6 +7,7 @@ const externalBaseUrl = process.env.BASE_URL;
 
 export default defineConfig({
   testDir: "./tests/critical",
+  globalSetup: "./tests/critical/global-setup.ts",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
@@ -24,12 +26,13 @@ export default defineConfig({
         reuseExistingServer: !process.env.CI,
         timeout: 60_000,
         env: {
-          // Non-secret dummy values so the server boots without real credentials.
-          AUTH_SECRET: process.env.AUTH_SECRET ?? "ci-dummy-secret-not-used-for-anything-real",
+          // Public dummy values: the test server must never hold real credentials.
+          AUTH_SECRET: E2E_AUTH_SECRET,
           AUTH_TRUST_HOST: "true",
-          AUTH_GITHUB_ID: process.env.AUTH_GITHUB_ID ?? "dummy",
-          AUTH_GITHUB_SECRET: process.env.AUTH_GITHUB_SECRET ?? "dummy",
-          ALLOWED_GITHUB_LOGINS: "nobody",
+          AUTH_GITHUB_ID: "dummy",
+          AUTH_GITHUB_SECRET: "dummy",
+          ALLOWED_GITHUB_LOGINS: E2E_OWNER,
+          ...(process.env.DATABASE_URL ? { DATABASE_URL: process.env.DATABASE_URL } : {}),
         },
       },
 });
