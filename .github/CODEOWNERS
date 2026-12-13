@@ -1,0 +1,9 @@
+# Protected paths: changes require owner review (enforced once agents open PRs via a GitHub App).
+/tests/critical/            @OliverCai0
+/.github/                   @OliverCai0
+/packages/db/migrations/    @OliverCai0
+/AGENTS.md                  @OliverCai0
+/biome.json                 @OliverCai0
+/playwright.config.ts       @OliverCai0
+/turbo.json                 @OliverCai0
+/.githooks/                 @OliverCai0

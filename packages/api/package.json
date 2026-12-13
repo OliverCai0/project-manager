@@ -1,0 +1,23 @@
+{
+  "name": "@pm/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@pm/db": "workspace:*",
+    "@pm/shared": "workspace:*",
+    "drizzle-orm": "0.45.4",
+    "hono": "4.13.26",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "vitest": "5.1.2"
+  }
+}

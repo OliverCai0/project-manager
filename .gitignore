@@ -1,0 +1,28 @@
+# deps
+node_modules/
+
+# builds
+.next/
+dist/
+out/
+.turbo/
+*.tsbuildinfo
+next-env.d.ts
+
+# env / secrets — NEVER commit (public repo)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.vercel/
+
+# test artifacts
+test-results/
+playwright-report/
+coverage/
+
+# local data
+.pglite/
+*.log
+.DS_Store

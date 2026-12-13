@@ -1,0 +1,37 @@
+{
+  "name": "project-manager",
+  "private": true,
+  "description": "Agent-orchestrating project management system",
+  "packageManager": "pnpm@10.34.10",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test:critical": "playwright test",
+    "db:generate": "pnpm --filter @pm/db generate",
+    "db:migrate": "pnpm --filter @pm/db migrate",
+    "token:create": "pnpm --filter @pm/db token:create",
+    "validate": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+    "prepare": "git config core.hooksPath .githooks || true"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@playwright/test": "1.66.0",
+    "@types/node": "^24.0.0",
+    "turbo": "2.11.14",
+    "typescript": "6.0.3"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "sharp",
+      "@biomejs/biome"
+    ]
+  }
+}

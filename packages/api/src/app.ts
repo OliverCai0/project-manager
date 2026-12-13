@@ -1,0 +1,196 @@
+import { apiTokens, type Db, hashToken } from "@pm/db";
+import {
+  AddDependencyInput,
+  CreateAppInput,
+  CreateCommentInput,
+  CreateIssueInput,
+  ListIssuesQuery,
+  type TokenScope,
+  UpdateAppInput,
+  UpdateIssueInput,
+} from "@pm/shared";
+import { and, eq, isNull } from "drizzle-orm";
+import { Hono, type MiddlewareHandler } from "hono";
+import type { ZodType } from "zod";
+import { ApiError, fromZod } from "./errors";
+import { hasScope, type Principal } from "./principal";
+import { listIssueActivity } from "./services/activity";
+import { createApp as createAppRecord, getAppByKey, listApps, updateApp } from "./services/apps";
+import {
+  addComment,
+  addDependency,
+  createIssue,
+  listComments,
+  listDependencies,
+  listIssues,
+  removeDependency,
+  resolveIssue,
+  updateIssue,
+} from "./services/issues";
+
+export const API_VERSION = "0.1.0";
+
+export interface CreateApiOptions {
+  /** Returns the DB lazily so routes that don't need it (health) work without DATABASE_URL. */
+  getDb: () => Db;
+  /** Resolve a browser session (e.g. Auth.js) into a principal. Optional. */
+  getSessionPrincipal?: (req: Request) => Promise<Principal | null>;
+  basePath?: string;
+}
+
+type Env = { Variables: { principal: Principal } };
+
+function parse<T>(schema: ZodType<T>, data: unknown): T {
+  const r = schema.safeParse(data);
+  if (!r.success) throw fromZod(r.error);
+  return r.data;
+}
+
+async function jsonBody(c: { req: { json: () => Promise<unknown> } }): Promise<unknown> {
+  try {
+    return await c.req.json();
+  } catch {
+    throw new ApiError(400, "bad_request", "Request body must be valid JSON");
+  }
+}
+
+export function createApi(opts: CreateApiOptions) {
+  const app = new Hono<Env>().basePath(opts.basePath ?? "/api/v1");
+
+  app.onError((err, c) => {
+    if (err instanceof ApiError) {
+      return c.json({ error: { code: err.code, message: err.message, details: err.details } }, err.status);
+    }
+    console.error(err);
+    return c.json({ error: { code: "internal", message: "Internal server error" } }, 500);
+  });
+
+  app.notFound((c) => c.json({ error: { code: "not_found", message: "Route not found" } }, 404));
+
+  // ---- public ----
+  app.get("/health", (c) => c.json({ ok: true, version: API_VERSION }));
+
+  // ---- authentication ----
+  const authenticate: MiddlewareHandler<Env> = async (c, next) => {
+    const header = c.req.header("authorization");
+    if (header?.startsWith("Bearer ")) {
+      const token = header.slice(7).trim();
+      const db = opts.getDb();
+      const [row] = await db
+        .select()
+        .from(apiTokens)
+        .where(and(eq(apiTokens.tokenHash, hashToken(token)), isNull(apiTokens.revokedAt)))
+        .limit(1);
+      if (!row) throw new ApiError(401, "unauthorized", "Invalid or revoked token");
+      // best-effort usage tracking; never fail the request on it
+      db.update(apiTokens)
+        .set({ lastUsedAt: new Date() })
+        .where(eq(apiTokens.id, row.id))
+        .catch(() => {});
+      c.set("principal", { id: row.principal, kind: "token", scopes: row.scopes as TokenScope[] });
+      return next();
+    }
+    const session = await opts.getSessionPrincipal?.(c.req.raw);
+    if (session) {
+      c.set("principal", session);
+      return next();
+    }
+    throw new ApiError(401, "unauthorized", "Authentication required");
+  };
+
+  const requireScope =
+    (scope: TokenScope): MiddlewareHandler<Env> =>
+    async (c, next) => {
+      if (!hasScope(c.get("principal"), scope)) {
+        throw new ApiError(403, "forbidden", `Missing scope: ${scope}`);
+      }
+      return next();
+    };
+
+  const read = requireScope("read");
+  const write = requireScope("write");
+
+  app.use("*", async (c, next) => {
+    if (c.req.path.endsWith("/health")) return next();
+    return authenticate(c, next);
+  });
+
+  app.get("/me", (c) => c.json(c.get("principal")));
+
+  // ---- apps ----
+  app.get("/apps", read, async (c) => c.json({ apps: await listApps(opts.getDb()) }));
+
+  app.post("/apps", write, async (c) => {
+    const input = parse(CreateAppInput, await jsonBody(c));
+    return c.json(await createAppRecord(opts.getDb(), c.get("principal").id, input), 201);
+  });
+
+  app.get("/apps/:key", read, async (c) => c.json(await getAppByKey(opts.getDb(), c.req.param("key"))));
+
+  app.patch("/apps/:key", write, async (c) => {
+    const input = parse(UpdateAppInput, await jsonBody(c));
+    return c.json(await updateApp(opts.getDb(), c.get("principal").id, c.req.param("key"), input));
+  });
+
+  // ---- issues ----
+  app.get("/apps/:key/issues", read, async (c) => {
+    const q = parse(ListIssuesQuery, c.req.query());
+    return c.json({ issues: await listIssues(opts.getDb(), c.req.param("key"), q) });
+  });
+
+  app.post("/apps/:key/issues", write, async (c) => {
+    const input = parse(CreateIssueInput, await jsonBody(c));
+    return c.json(await createIssue(opts.getDb(), c.get("principal").id, c.req.param("key"), input), 201);
+  });
+
+  app.get("/issues/:ref", read, async (c) => c.json(await resolveIssue(opts.getDb(), c.req.param("ref"))));
+
+  app.patch("/issues/:ref", write, async (c) => {
+    const input = parse(UpdateIssueInput, await jsonBody(c));
+    return c.json(await updateIssue(opts.getDb(), c.get("principal").id, c.req.param("ref"), input));
+  });
+
+  // ---- comments ----
+  app.get("/issues/:ref/comments", read, async (c) =>
+    c.json({ comments: await listComments(opts.getDb(), c.req.param("ref")) }),
+  );
+
+  app.post("/issues/:ref/comments", write, async (c) => {
+    const input = parse(CreateCommentInput, await jsonBody(c));
+    return c.json(await addComment(opts.getDb(), c.get("principal").id, c.req.param("ref"), input), 201);
+  });
+
+  // ---- dependencies ----
+  app.get("/issues/:ref/dependencies", read, async (c) =>
+    c.json(await listDependencies(opts.getDb(), c.req.param("ref"))),
+  );
+
+  app.post("/issues/:ref/dependencies", write, async (c) => {
+    const input = parse(AddDependencyInput, await jsonBody(c));
+    return c.json(
+      await addDependency(opts.getDb(), c.get("principal").id, c.req.param("ref"), input.blockedByRef),
+      201,
+    );
+  });
+
+  app.delete("/issues/:ref/dependencies/:blockedByRef", write, async (c) =>
+    c.json(
+      await removeDependency(
+        opts.getDb(),
+        c.get("principal").id,
+        c.req.param("ref"),
+        c.req.param("blockedByRef"),
+      ),
+    ),
+  );
+
+  // ---- activity ----
+  app.get("/issues/:ref/activity", read, async (c) => {
+    const issue = await resolveIssue(opts.getDb(), c.req.param("ref"));
+    return c.json({ activity: await listIssueActivity(opts.getDb(), issue.id) });
+  });
+
+  return app;
+}
+
+export type Api = ReturnType<typeof createApi>;

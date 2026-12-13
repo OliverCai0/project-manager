@@ -1,0 +1,147 @@
+import { ISSUE_STATES, RISK_LEVELS, TRUST_LEVELS } from "@pm/shared";
+import { sql } from "drizzle-orm";
+import {
+  bigserial,
+  foreignKey,
+  index,
+  integer,
+  jsonb,
+  pgEnum,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+export const issueState = pgEnum("issue_state", ISSUE_STATES);
+export const riskLevel = pgEnum("risk_level", RISK_LEVELS);
+export const trustLevel = pgEnum("trust_level", TRUST_LEVELS);
+
+const timestamps = {
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow()
+    .$onUpdate(() => new Date()),
+};
+
+/** An App is one product being built (has its own repo, infra, spec). */
+export const apps = pgTable(
+  "apps",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    key: text("key").notNull(),
+    name: text("name").notNull(),
+    description: text("description"),
+    repoUrl: text("repo_url"),
+    defaultBranch: text("default_branch").notNull().default("main"),
+    trustLevel: trustLevel("trust_level").notNull().default("L0"),
+    /** Monotonic counter used to allocate per-app issue numbers (PM-1, PM-2, ...). */
+    issueCounter: integer("issue_counter").notNull().default(0),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("apps_key_uq").on(t.key)],
+);
+
+export const issues = pgTable(
+  "issues",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    appId: uuid("app_id")
+      .notNull()
+      .references(() => apps.id, { onDelete: "cascade" }),
+    number: integer("number").notNull(),
+    title: text("title").notNull(),
+    description: text("description"),
+    acceptanceCriteria: text("acceptance_criteria"),
+    state: issueState("state").notNull().default("backlog"),
+    priority: integer("priority").notNull().default(0),
+    riskLevel: riskLevel("risk_level").notNull().default("low"),
+    labels: text("labels").array().notNull().default(sql`'{}'::text[]`),
+    parentId: uuid("parent_id"),
+    /** "user:<login>" or "agent:<name>"; null = unassigned. */
+    assignee: text("assignee"),
+    attemptCount: integer("attempt_count").notNull().default(0),
+    createdBy: text("created_by").notNull(),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex("issues_app_number_uq").on(t.appId, t.number),
+    index("issues_app_state_idx").on(t.appId, t.state),
+    index("issues_parent_idx").on(t.parentId),
+    foreignKey({ columns: [t.parentId], foreignColumns: [t.id], name: "issues_parent_fk" }).onDelete(
+      "set null",
+    ),
+  ],
+);
+
+/** issue_id is blocked by blocked_by_id. */
+export const issueDependencies = pgTable(
+  "issue_dependencies",
+  {
+    issueId: uuid("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    blockedById: uuid("blocked_by_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.issueId, t.blockedById] })],
+);
+
+export const comments = pgTable(
+  "comments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    issueId: uuid("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    author: text("author").notNull(),
+    body: text("body").notNull(),
+    ...timestamps,
+  },
+  (t) => [index("comments_issue_idx").on(t.issueId, t.createdAt)],
+);
+
+/** Immutable audit/event log. Every mutation writes one row. */
+export const activity = pgTable(
+  "activity",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    appId: uuid("app_id").references(() => apps.id, { onDelete: "cascade" }),
+    issueId: uuid("issue_id").references(() => issues.id, { onDelete: "cascade" }),
+    actor: text("actor").notNull(),
+    type: text("type").notNull(),
+    data: jsonb("data").$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("activity_issue_idx").on(t.issueId, t.id), index("activity_app_idx").on(t.appId, t.id)],
+);
+
+/** Machine credentials for agents/runners. Only a SHA-256 hash of the token is stored. */
+export const apiTokens = pgTable(
+  "api_tokens",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    /** Identity recorded as actor, e.g. "agent:planner" or "runner:macbook". */
+    principal: text("principal").notNull(),
+    tokenHash: text("token_hash").notNull(),
+    /** First chars of the token for identification in UIs/logs. */
+    prefix: text("prefix").notNull(),
+    scopes: text("scopes").array().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (t) => [uniqueIndex("api_tokens_hash_uq").on(t.tokenHash)],
+);
+
+export type App = typeof apps.$inferSelect;
+export type Issue = typeof issues.$inferSelect;
+export type Comment = typeof comments.$inferSelect;
+export type Activity = typeof activity.$inferSelect;
+export type ApiToken = typeof apiTokens.$inferSelect;

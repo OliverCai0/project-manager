@@ -1,0 +1,15 @@
+#!/bin/sh
+# Pre-commit: block secrets from ever reaching this PUBLIC repo.
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --staged --redact --no-banner || {
+    echo "gitleaks: potential secret detected in staged changes. Commit blocked." >&2
+    exit 1
+  }
+else
+  echo "warning: gitleaks not installed (brew install gitleaks); skipping secret scan" >&2
+fi
+
+# Fast format/lint check on staged files
+if [ -x node_modules/.bin/biome ]; then
+  node_modules/.bin/biome check --staged --no-errors-on-unmatched || exit 1
+fi
