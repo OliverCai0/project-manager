@@ -33,6 +33,10 @@ async function main() {
     process.exit(1);
   }
   const executor = await loadExecutor(config.executor);
+  if (executor.preflight) {
+    const problem = await executor.preflight();
+    if (problem) log.warn("executor preflight failed; the runner will wait and retry", { problem });
+  }
   const api = new PmClient({ baseUrl: config.apiUrl, token: config.token });
 
   const controller = new AbortController();

@@ -13,6 +13,7 @@ const quiet: Logger = { info: () => {}, warn: () => {}, error: () => {} };
 const config = (over: Partial<RunnerConfig> = {}): RunnerConfig => ({
   apiUrl: "http://test.local",
   token: "t",
+  agentToken: "",
   name: "test-runner",
   hostname: "test",
   appKeys: ["TT"],
@@ -59,6 +60,7 @@ function fakeApi(over: Partial<RunnerApi> = {}): RunnerApi & { calls: string[] }
       calls.push("updateIssue");
       return fakeIssue("T-1");
     }),
+    listComments: vi.fn(async () => []),
     addComment: vi.fn(async () => {
       calls.push("addComment");
       return {} as never;
@@ -117,7 +119,7 @@ describe("runner loop (fake API)", () => {
     await runRunner({
       config: config(),
       api,
-      executor: vi.fn(),
+      executor: vi.fn() as unknown as Executor,
       log: quiet,
       signal: new AbortController().signal,
       maxIterations: 3,
@@ -138,7 +140,7 @@ describe("runner loop (fake API)", () => {
     const done = runRunner({
       config: config(),
       api,
-      executor: vi.fn(),
+      executor: vi.fn() as unknown as Executor,
       log: quiet,
       signal: new AbortController().signal,
       maxIterations: 5,

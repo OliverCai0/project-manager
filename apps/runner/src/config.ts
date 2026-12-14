@@ -6,6 +6,8 @@ export interface RunnerConfig {
   apiUrl: string;
   /** Runner token (principal runner:<name>). Never logged. */
   token: string;
+  /** Token the agent uses for the PM MCP server (principal agent:<name>). Optional. Never logged. */
+  agentToken: string;
   name: string;
   hostname: string;
   /** App keys this runner serves, e.g. ["PM"]. */
@@ -48,9 +50,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     const [k, v] = pair.split("=");
     if (k && v) repos[k.trim()] = v.trim();
   }
+  const agentToken =
+    env.PM_AGENT_TOKEN ?? readSecretFile(env.PM_AGENT_TOKEN_FILE ?? join(CONFIG_DIR, "agent-worker.token"));
   const cfg: RunnerConfig = {
     apiUrl: env.PM_API_URL ?? "https://project-manager-gamma-ten.vercel.app",
     token,
+    agentToken,
     name:
       env.PM_RUNNER_NAME ??
       hostname()

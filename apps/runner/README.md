@@ -29,6 +29,16 @@ supervise: heartbeat every 30s (5-min lease) · batch events · abort on lost le
 | `PM_POLL_INTERVAL_MS`                      | `30000`                                  |                                                               |
 | `PM_KEEP_AWAKE`                            | `true`                                   | `caffeinate -i` only while a run is active (macOS)            |
 
+## Claude executor (`PM_EXECUTOR=claude`)
+
+Pipeline per run: fresh worktree on `agent/<ref>-<run>` from `origin/main` → `claude -p` headless (stream-json → run events) → commit → protected-path check → **runner-executed** `pnpm install && pnpm validate` → push → `gh pr create` → cleanup.
+
+- **Subscription only:** `ANTHROPIC_*` env vars are stripped from the agent's environment, and a run is refused if the CLI reports any API-key source. Log in once with `claude` → `/login`.
+- **Preflight:** before every claim the runner checks `claude auth status`. If the CLI is logged out it doesn't claim, so attempts aren't burned.
+- **Tool allowlist:** file read/edit, `pnpm`, `node`, read-only and commit `git`, and the PM MCP tools. `git push`, `gh`, `curl`, `rm -rf` and `sudo` are denied; the runner pushes and opens PRs.
+- **Secrets:** runner/API tokens and cloud credentials are stripped from every child process. The MCP config holding the agent token is written outside the worktree (0600) and deleted after the run.
+- PRs are opened with your `gh` login for now (a GitHub App is tracked in PM-16).
+
 ## Run
 
 ```bash
