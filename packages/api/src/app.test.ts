@@ -113,6 +113,12 @@ describe("apps and issues", () => {
     expect((await call("PATCH", "/issues/PM-1", { parentRef: "PM-1" })).status).toBe(400);
   });
 
+  it("lists sub-issues and reverse dependencies via services", async () => {
+    const { listSubIssues, listBlocking } = await import("./services/issues");
+    expect((await listSubIssues(db, "PM-1")).map((i) => i.title)).toEqual(["Child"]);
+    expect(await listBlocking(db, "PM-1")).toEqual([]);
+  });
+
   it("returns 404 for unknown issues and 400 for malformed refs", async () => {
     expect((await call("GET", "/issues/PM-999")).status).toBe(404);
     expect((await call("GET", "/issues/garbage")).status).toBe(400);

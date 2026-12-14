@@ -1,22 +1,11 @@
 import { listApps, listIssues } from "@pm/api";
 import { getDb } from "@pm/db";
-import type { IssueState } from "@pm/shared";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getOwnerLogin, signOut } from "@/auth";
+import { PRIORITY_LABEL, STATE_STYLE, stateLabel } from "@/lib/ui";
 
 export const dynamic = "force-dynamic";
-
-const STATE_STYLE: Record<IssueState, string> = {
-  backlog: "bg-neutral-800 text-neutral-400",
-  todo: "bg-neutral-700 text-neutral-200",
-  in_progress: "bg-amber-950 text-amber-300",
-  in_review: "bg-violet-950 text-violet-300",
-  blocked: "bg-red-950 text-red-300",
-  done: "bg-emerald-950 text-emerald-300",
-  cancelled: "bg-neutral-900 text-neutral-500 line-through",
-};
-
-const PRIORITY_LABEL = ["—", "Urgent", "High", "Medium", "Low"];
 
 export default async function Home() {
   const login = await getOwnerLogin();
@@ -60,13 +49,18 @@ export default async function Home() {
           </div>
           <ul className="divide-y divide-neutral-800 rounded-lg border border-neutral-800">
             {(issuesByApp[i] ?? []).map((issue) => (
-              <li key={issue.id} className="flex items-center gap-3 px-4 py-2.5 text-sm">
-                <span className="w-16 shrink-0 font-mono text-xs text-neutral-500">{issue.ref}</span>
-                <span className="flex-1 truncate text-neutral-200">{issue.title}</span>
-                <span className="w-16 text-xs text-neutral-500">{PRIORITY_LABEL[issue.priority]}</span>
-                <span className={`rounded px-2 py-0.5 text-xs ${STATE_STYLE[issue.state]}`}>
-                  {issue.state.replace("_", " ")}
-                </span>
+              <li key={issue.id}>
+                <Link
+                  href={`/issues/${issue.ref}`}
+                  className="flex items-center gap-3 px-4 py-2.5 text-sm hover:bg-neutral-900"
+                >
+                  <span className="w-16 shrink-0 font-mono text-xs text-neutral-500">{issue.ref}</span>
+                  <span className="flex-1 truncate text-neutral-200">{issue.title}</span>
+                  <span className="w-16 text-xs text-neutral-500">{PRIORITY_LABEL[issue.priority]}</span>
+                  <span className={`rounded px-2 py-0.5 text-xs ${STATE_STYLE[issue.state]}`}>
+                    {stateLabel(issue.state)}
+                  </span>
+                </Link>
               </li>
             ))}
             {(issuesByApp[i] ?? []).length === 0 ? (
