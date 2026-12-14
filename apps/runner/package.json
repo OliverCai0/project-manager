@@ -3,15 +3,22 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Agent runner daemon (Phase 2). Pulls work from the API and executes agents in git worktrees.",
+  "description": "Agent runner daemon: claims ready issues, runs agents in git worktrees, reports back.",
   "scripts": {
-    "dev": "tsx src/index.ts",
-    "typecheck": "tsc -p tsconfig.json"
+    "start": "tsx src/index.ts",
+    "dev": "tsx watch src/index.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
   },
   "dependencies": {
     "@pm/sdk": "workspace:*"
   },
   "devDependencies": {
-    "tsx": "4.23.16"
+    "@pm/api": "workspace:*",
+    "@pm/db": "workspace:*",
+    "@types/pg": "^8.23.1",
+    "pg": "8.23.1",
+    "tsx": "4.23.16",
+    "vitest": "5.1.2"
   }
 }

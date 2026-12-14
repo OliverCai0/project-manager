@@ -1,0 +1,88 @@
+import { readFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
+import { join } from "node:path";
+
+export interface RunnerConfig {
+  apiUrl: string;
+  /** Runner token (principal runner:<name>). Never logged. */
+  token: string;
+  name: string;
+  hostname: string;
+  /** App keys this runner serves, e.g. ["PM"]. */
+  appKeys: string[];
+  /** Agent principal recorded as the issue assignee, e.g. "agent:worker". */
+  agent: string;
+  /** Map of app key → local git checkout used as the worktree source. */
+  repos: Record<string, string>;
+  /** Root directory for per-run worktrees. */
+  workRoot: string;
+  maxConcurrent: number;
+  pollIntervalMs: number;
+  heartbeatIntervalMs: number;
+  /** Executor to use: "noop" (smoke test) or "claude" (PM-15). */
+  executor: string;
+  version: string;
+}
+
+const CONFIG_DIR = join(homedir(), ".config", "project-manager");
+
+function readSecretFile(path: string): string {
+  try {
+    return readFileSync(path, "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Config comes from env vars (set them in the launchd plist or your shell):
+ *   PM_API_URL, PM_RUNNER_TOKEN or PM_RUNNER_TOKEN_FILE (default ~/.config/project-manager/runner.token),
+ *   PM_RUNNER_NAME, PM_APP_KEYS (comma list), PM_REPOS ("PM=/path/to/repo,OTHER=/path"),
+ *   PM_WORK_ROOT, PM_MAX_CONCURRENT, PM_POLL_INTERVAL_MS, PM_AGENT, PM_EXECUTOR
+ */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
+  const tokenFile = env.PM_RUNNER_TOKEN_FILE ?? join(CONFIG_DIR, "runner.token");
+  const token = env.PM_RUNNER_TOKEN ?? readSecretFile(tokenFile);
+  const repos: Record<string, string> = {};
+  for (const pair of (env.PM_REPOS ?? "").split(",").filter(Boolean)) {
+    const [k, v] = pair.split("=");
+    if (k && v) repos[k.trim()] = v.trim();
+  }
+  const cfg: RunnerConfig = {
+    apiUrl: env.PM_API_URL ?? "https://project-manager-gamma-ten.vercel.app",
+    token,
+    name:
+      env.PM_RUNNER_NAME ??
+      hostname()
+        .split(".")[0]
+        ?.toLowerCase()
+        .replace(/[^a-z0-9-]/g, "-") ??
+      "runner",
+    hostname: hostname(),
+    appKeys: (env.PM_APP_KEYS ?? "PM")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+    agent: env.PM_AGENT ?? "agent:worker",
+    repos,
+    workRoot: env.PM_WORK_ROOT ?? join(homedir(), ".pm-runner", "worktrees"),
+    maxConcurrent: Math.max(1, Number(env.PM_MAX_CONCURRENT ?? 1) || 1),
+    pollIntervalMs: Math.max(1000, Number(env.PM_POLL_INTERVAL_MS ?? 30_000) || 30_000),
+    heartbeatIntervalMs: 30_000,
+    executor: env.PM_EXECUTOR ?? "noop",
+    version: "0.1.0",
+  };
+  return cfg;
+}
+
+export function validateConfig(cfg: RunnerConfig): string[] {
+  const problems: string[] = [];
+  if (!cfg.token)
+    problems.push("missing runner token (PM_RUNNER_TOKEN or ~/.config/project-manager/runner.token)");
+  if (!cfg.appKeys.length) problems.push("PM_APP_KEYS is empty");
+  if (cfg.executor !== "noop") {
+    for (const key of cfg.appKeys)
+      if (!cfg.repos[key]) problems.push(`no local repo for app ${key} (PM_REPOS)`);
+  }
+  return problems;
+}

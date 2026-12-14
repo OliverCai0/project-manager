@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Project Manager runner as a per-user LaunchAgent. See apps/runner/README.md.
+  Replace __REPO__ (absolute path to this repo) and __HOME__ before installing.
+  Secrets are NOT stored here: the token is read from ~/.config/project-manager/runner.token.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.projectmanager.runner</string>
+  <key>WorkingDirectory</key><string>__REPO__</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string>
+    <string>-lc</string>
+    <string>exec pnpm --filter @pm/runner start</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PM_API_URL</key><string>https://project-manager-gamma-ten.vercel.app</string>
+    <key>PM_RUNNER_NAME</key><string>macbook</string>
+    <key>PM_APP_KEYS</key><string>PM</string>
+    <key>PM_REPOS</key><string>PM=__REPO__</string>
+    <key>PM_EXECUTOR</key><string>noop</string>
+    <key>PM_MAX_CONCURRENT</key><string>1</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/pm-runner.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/pm-runner.log</string>
+</dict>
+</plist>
