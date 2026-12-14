@@ -61,6 +61,18 @@ describe("runners", () => {
     const { body } = await call("GET", "/runners");
     expect(body.runners.find((r: { name: string }) => r.name === "mac")).toMatchObject({ online: true });
   });
+  it("lists host, status, last heartbeat and the current run", async () => {
+    const key = await newApp();
+    const i = await issue(key, { title: "visible in runner list" });
+    await claim(key);
+    const { body } = await call("GET", "/runners");
+    const mac = body.runners.find((r: { name: string }) => r.name === "mac");
+    expect(mac).toMatchObject({ hostname: "mbp", online: true });
+    expect(new Date(mac.lastHeartbeatAt).getTime()).toBeGreaterThan(Date.now() - 60_000);
+    expect(mac.activeRuns).toEqual([
+      expect.objectContaining({ issueRef: i.ref, issueTitle: "visible in runner list", status: "claimed" }),
+    ]);
+  });
   it("must register before claiming", async () => {
     const key = await newApp();
     const res = await call("POST", "/runs/claim", { runnerName: "ghost", appKeys: [key] });

@@ -19,6 +19,9 @@ export default async function Home() {
     <main className="mx-auto max-w-5xl px-6 py-10">
       <header className="mb-8 flex items-center justify-between">
         <h1 className="text-xl font-semibold text-neutral-100">Project Manager</h1>
+        <Link href="/runners" className="ml-auto mr-4 text-sm text-neutral-400 hover:text-neutral-100">
+          Runners
+        </Link>
         <form
           action={async () => {
             "use server";

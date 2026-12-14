@@ -23,5 +23,6 @@ export {
   listRunEvents,
   listRunners,
   listRuns,
+  type RunnerDto,
   setPauseState,
 } from "./services/runs";
