@@ -1,0 +1,210 @@
+/**
+ * Claude Code executor: runs `claude -p` headless inside the run's worktree, wrapped by the
+ * runner pipeline (validation, protected paths, push, PR are enforced outside the agent).
+ *
+ * Cost safety: ANTHROPIC_* env vars are stripped so the CLI can only use the owner's logged-in
+ * subscription — never a metered API key.
+ */
+import { chmod, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { Issue } from "@pm/sdk";
+import type { Executor, RunContext } from "../types";
+import { exec, sanitizedEnv } from "../workspace/exec";
+import { type AgentStepResult, type PipelineDeps, runPipeline } from "../workspace/pipeline";
+import { isAuthError, parseFinalMessage, parseStreamLine, type StreamState } from "./claude-stream";
+
+const CLAUDE_BIN = () => process.env.PM_CLAUDE_BIN ?? "claude";
+
+/** Tools the agent may use. Anything not listed is denied in headless mode. */
+export const ALLOWED_TOOLS = [
+  "Read",
+  "Edit",
+  "MultiEdit",
+  "Write",
+  "Glob",
+  "Grep",
+  "LS",
+  "TodoWrite",
+  "WebSearch",
+  "WebFetch",
+  "Bash(pnpm:*)",
+  "Bash(node:*)",
+  "Bash(npx tsc:*)",
+  "Bash(git status:*)",
+  "Bash(git diff:*)",
+  "Bash(git log:*)",
+  "Bash(git show:*)",
+  "Bash(git add:*)",
+  "Bash(git commit:*)",
+  "Bash(ls:*)",
+  "Bash(cat:*)",
+  "Bash(head:*)",
+  "Bash(tail:*)",
+  "Bash(grep:*)",
+  "Bash(find:*)",
+  "Bash(wc:*)",
+  "Bash(mkdir:*)",
+  "mcp__pm__get_issue",
+  "mcp__pm__list_issues",
+  "mcp__pm__get_issue_activity",
+  "mcp__pm__add_comment",
+  "mcp__pm__create_issue",
+];
+
+/** Explicitly denied even if a broader rule would allow them. The runner pushes and opens PRs. */
+export const DISALLOWED_TOOLS = [
+  "Bash(git push:*)",
+  "Bash(git remote:*)",
+  "Bash(git reset --hard:*)",
+  "Bash(gh:*)",
+  "Bash(curl:*)",
+  "Bash(wget:*)",
+  "Bash(rm -rf:*)",
+  "Bash(sudo:*)",
+  "Bash(pnpm publish:*)",
+  "Bash(npm publish:*)",
+  "mcp__pm__update_issue",
+];
+
+export function buildPrompt(issue: Issue, comments: { author: string; body: string }[]): string {
+  const prior = comments
+    .slice(-10)
+    .map((c) => `- **${c.author}**: ${c.body.slice(0, 1500)}`)
+    .join("\n");
+  return [
+    `You are an autonomous software engineer working on issue **${issue.ref}: ${issue.title}** in the current directory (a fresh git worktree on its own branch).`,
+    "",
+    "## Issue",
+    issue.description?.trim() || "(no description)",
+    "",
+    "## Acceptance criteria",
+    issue.acceptanceCriteria?.trim() ||
+      "(none given — infer minimal, testable criteria and state them in your summary)",
+    prior ? `\n## Previous comments (including feedback from earlier attempts)\n${prior}` : "",
+    "",
+    "## Rules",
+    "- Read AGENTS.md first and follow it exactly. The repository is PUBLIC: never write secrets.",
+    "- Implement the change with tests that prove each acceptance criterion.",
+    "- Run `pnpm validate` before finishing and fix every failure. The runner will re-run validation and reject the run if it fails.",
+    "- Commit your work with git (any number of commits). Do NOT push, do NOT open a PR, do NOT change issue state — the runner does that.",
+    "- Do not modify protected paths (tests/critical, .github, AGENTS.md, configs, existing migrations) unless the issue explicitly asks for it.",
+    `- You may use the \`pm\` MCP tools to read related issues and to comment on ${issue.ref} if you need to record a decision or a question for the owner.`,
+    "- If the task is impossible or unclear, make no changes and explain why in your summary.",
+    "",
+    "## Final message format",
+    "End with exactly:",
+    "TITLE: <conventional-commit style PR title, e.g. feat(web): add X (PM-12)>",
+    "SUMMARY: <what you changed, how each acceptance criterion is verified (test names), and anything the reviewer should know>",
+  ].join("\n");
+}
+
+/** Preflight: is the CLI installed and logged in? Returns a problem string or null. */
+export async function preflight(): Promise<string | null> {
+  try {
+    const r = await exec(CLAUDE_BIN(), ["auth", "status"], { cwd: process.cwd(), env: claudeEnv() });
+    const status = JSON.parse(r.stdout || "{}") as { loggedIn?: boolean };
+    if (!status.loggedIn)
+      return "claude CLI is not logged in (run `claude` then /login with your subscription)";
+    return null;
+  } catch (err) {
+    return `claude CLI unavailable: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
+/** Child env: secrets stripped (incl. ANTHROPIC_* so only the subscription login can be used). */
+export function claudeEnv(extra: Record<string, string> = {}): Record<string, string> {
+  const env = sanitizedEnv(extra);
+  for (const k of Object.keys(env)) if (k.startsWith("ANTHROPIC_")) delete env[k];
+  return env;
+}
+
+export async function claudeAgentStep(ctx: RunContext, dir: string): Promise<AgentStepResult> {
+  const comments = await ctx.api.listComments(ctx.issue.ref).catch(() => []);
+
+  // MCP config with the agent's own token lives OUTSIDE the worktree (never committed), 0600.
+  const mcpPath = join(ctx.config.workRoot, `.mcp-${ctx.run.id}.json`);
+  const agentToken = ctx.config.agentToken;
+  const args = [
+    "-p",
+    buildPrompt(ctx.issue, comments),
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--permission-mode",
+    "acceptEdits",
+    "--allowedTools",
+    ALLOWED_TOOLS.join(","),
+    "--disallowedTools",
+    DISALLOWED_TOOLS.join(","),
+  ];
+  if (process.env.PM_CLAUDE_MODEL) args.push("--model", process.env.PM_CLAUDE_MODEL);
+  if (agentToken) {
+    await writeFile(
+      mcpPath,
+      JSON.stringify({
+        mcpServers: {
+          pm: {
+            type: "http",
+            url: `${ctx.config.apiUrl.replace(/\/$/, "")}/api/v1/mcp`,
+            headers: { Authorization: `Bearer ${agentToken}` },
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    await chmod(mcpPath, 0o600);
+    args.push("--mcp-config", mcpPath, "--strict-mcp-config");
+  }
+
+  const state: StreamState = {};
+  try {
+    const r = await exec(CLAUDE_BIN(), args, {
+      cwd: dir,
+      env: claudeEnv({ PM_ISSUE_REF: ctx.issue.ref }),
+      signal: ctx.signal,
+      timeoutMs: Number(process.env.PM_AGENT_TIMEOUT_MS ?? 60 * 60_000),
+      onLine: (line, stream) => {
+        if (stream === "stderr") {
+          if (line.trim()) ctx.emit({ type: "log", message: line.slice(0, 1000) });
+          return;
+        }
+        for (const e of parseStreamLine(line, state)) ctx.emit(e);
+      },
+    });
+    const result = state.result;
+    if (state.apiKeySource && state.apiKeySource !== "none") {
+      // Defense in depth: never run on a metered key.
+      return { ok: false, summary: "", error: `refusing to use API key source "${state.apiKeySource}"` };
+    }
+    if (!result) {
+      return {
+        ok: false,
+        summary: "",
+        error: `claude exited ${r.code} without a result: ${r.tail.slice(-500)}`,
+      };
+    }
+    if (result.isError) {
+      return {
+        ok: false,
+        summary: "",
+        error: isAuthError(result.text)
+          ? `claude auth error: ${result.text}`
+          : `agent error: ${result.text.slice(0, 1000)}`,
+        usage: result.usage,
+      };
+    }
+    const { title, summary } = parseFinalMessage(result.text);
+    return { ok: true, title, summary, usage: result.usage };
+  } finally {
+    await rm(mcpPath, { force: true }).catch(() => {});
+  }
+}
+
+/** Build the executor; overrides exist for tests (fake PR opener, quick validation). */
+export function createClaudeExecutor(overrides: Partial<PipelineDeps> = {}): Executor {
+  const executor: Executor = (ctx) => runPipeline(ctx, { agent: claudeAgentStep, ...overrides });
+  executor.preflight = preflight;
+  return executor;
+}
+
+export default createClaudeExecutor();

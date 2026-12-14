@@ -30,6 +30,7 @@ export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
   const stats: RunnerStats = { iterations: 0, claimed: 0, finished: {}, consecutiveFailures: 0 };
   const inFlight = new Set<Promise<unknown>>();
   let paused = false;
+  let lastProblem: string | null = null;
 
   log.info("runner starting", {
     name: config.name,
@@ -50,8 +51,19 @@ export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
       if (hb.paused !== paused) log.info(hb.paused ? "paused by owner" : "resumed", { reason: hb.reason });
       paused = hb.paused;
 
+      // Executor health (e.g. claude CLI logged in). Never claim work we can't do.
+      let healthy = true;
+      if (!paused && inFlight.size < config.maxConcurrent && opts.executor.preflight) {
+        const problem = await opts.executor.preflight();
+        if (problem) {
+          healthy = false;
+          if (problem !== lastProblem) log.warn("executor not ready; not claiming", { problem });
+        } else if (lastProblem) log.info("executor ready again");
+        lastProblem = problem;
+      }
+
       // Claim as many runs as there is capacity for.
-      while (!paused && !signal.aborted && inFlight.size < config.maxConcurrent) {
+      while (healthy && !paused && !signal.aborted && inFlight.size < config.maxConcurrent) {
         const claim = await api.claimRun({
           runnerName: config.name,
           appKeys: config.appKeys,

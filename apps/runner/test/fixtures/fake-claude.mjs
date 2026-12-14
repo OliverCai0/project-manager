@@ -1,0 +1,104 @@
+#!/usr/bin/env node
+// Fake `claude` CLI for runner tests. Behaviour controlled by FAKE_CLAUDE_MODE.
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const args = process.argv.slice(2);
+const mode = process.env.FAKE_CLAUDE_MODE ?? "ok";
+const report = process.env.FAKE_CLAUDE_REPORT;
+
+if (args[0] === "auth" && args[1] === "status") {
+  console.log(JSON.stringify({ loggedIn: mode !== "logged-out", authMethod: "claude.ai" }));
+  process.exit(0);
+}
+
+const mcpIdx = args.indexOf("--mcp-config");
+let mcp = null;
+if (mcpIdx >= 0) {
+  const { statSync } = await import("node:fs");
+  const p = args[mcpIdx + 1];
+  mcp = { path: p, mode: (statSync(p).mode & 0o777).toString(8), json: JSON.parse(readFileSync(p, "utf8")) };
+}
+if (report) {
+  writeFileSync(
+    report,
+    JSON.stringify({
+      args,
+      cwd: process.cwd(),
+      sawAnthropicKey: Object.keys(process.env).some((k) => k.startsWith("ANTHROPIC_")),
+      sawRunnerToken: Boolean(process.env.PM_RUNNER_TOKEN),
+      mcp,
+    }),
+  );
+}
+const out = (o) => console.log(JSON.stringify(o));
+out({
+  type: "system",
+  subtype: "init",
+  model: "claude-test",
+  apiKeySource: mode === "apikey" ? "ANTHROPIC_API_KEY" : "none",
+  tools: ["Read"],
+});
+
+if (mode === "logged-out") {
+  out({
+    type: "assistant",
+    message: { model: "<synthetic>", content: [{ type: "text", text: "Not logged in · Please run /login" }] },
+  });
+  out({
+    type: "result",
+    subtype: "success",
+    is_error: true,
+    result: "Not logged in · Please run /login",
+    num_turns: 1,
+    usage: {},
+  });
+  process.exit(1);
+}
+if (mode === "error") {
+  out({
+    type: "result",
+    subtype: "error_max_turns",
+    is_error: true,
+    result: "ran out of turns",
+    num_turns: 30,
+    usage: { input_tokens: 5, output_tokens: 1 },
+  });
+  process.exit(1);
+}
+
+out({
+  type: "assistant",
+  message: {
+    content: [
+      { type: "text", text: "Reading AGENTS.md" },
+      { type: "tool_use", name: "Read", input: { file_path: "AGENTS.md" } },
+    ],
+  },
+});
+writeFileSync(join(process.cwd(), "feature.txt"), "implemented\n");
+if (mode === "protected") {
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(join(process.cwd(), ".github"), { recursive: true });
+  appendFileSync(join(process.cwd(), ".github", "ci.yml"), "# weakened\n");
+}
+out({
+  type: "assistant",
+  message: { content: [{ type: "tool_use", name: "Bash", input: { command: "pnpm validate" } }] },
+});
+out({
+  type: "result",
+  subtype: "success",
+  is_error: false,
+  result:
+    "All done.\nTITLE: feat(core): add feature file (T1-7)\nSUMMARY: Added feature.txt. Verified by test X.",
+  num_turns: 4,
+  duration_ms: 1234,
+  total_cost_usd: 0.42,
+  usage: {
+    input_tokens: 100,
+    output_tokens: 50,
+    cache_read_input_tokens: 10,
+    cache_creation_input_tokens: 5,
+  },
+});

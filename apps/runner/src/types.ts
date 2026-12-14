@@ -11,6 +11,7 @@ export type RunnerApi = Pick<
   | "finishRun"
   | "updateIssue"
   | "addComment"
+  | "listComments"
 >;
 
 export interface Logger {
@@ -44,4 +45,7 @@ export interface ExecutionResult {
   nextIssueState?: "in_review" | "done";
 }
 
-export type Executor = (ctx: RunContext) => Promise<ExecutionResult>;
+export type Executor = ((ctx: RunContext) => Promise<ExecutionResult>) & {
+  /** Optional health check run before each claim; returns a problem description or null. */
+  preflight?: () => Promise<string | null>;
+};
