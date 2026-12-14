@@ -3,6 +3,9 @@ import { getDb } from "@pm/db";
 import { getOwnerLogin } from "@/auth";
 
 export const dynamic = "force-dynamic";
+// Headroom for the run-events SSE stream, which closes itself after ~25s and lets
+// EventSource reconnect. 60s is within the Vercel Hobby limit.
+export const maxDuration = 60;
 
 const api = createApi({
   getDb,

@@ -5,6 +5,7 @@ import {
   listComments,
   listDependencies,
   listIssueActivity,
+  listRuns,
   listSubIssues,
   resolveIssue,
 } from "@pm/api";
@@ -19,7 +20,15 @@ import { getOwnerLogin } from "@/auth";
 import { CommentForm } from "@/components/comment-form";
 import { Markdown } from "@/components/markdown";
 import { StateSelect } from "@/components/state-select";
-import { formatTime, PRIORITY_LABEL, parseActor, RISK_STYLE, STATE_STYLE, stateLabel } from "@/lib/ui";
+import {
+  formatTime,
+  PRIORITY_LABEL,
+  parseActor,
+  RISK_STYLE,
+  RUN_STATUS_STYLE,
+  STATE_STYLE,
+  stateLabel,
+} from "@/lib/ui";
 
 export const dynamic = "force-dynamic";
 
@@ -45,13 +54,14 @@ export default async function IssuePage({ params }: Params) {
   const db = getDb();
   const issue = await loadIssue(ref);
 
-  const [comments, deps, blocking, children, activity, parent] = await Promise.all([
+  const [comments, deps, blocking, children, activity, parent, runs] = await Promise.all([
     listComments(db, issue.ref),
     listDependencies(db, issue.ref),
     listBlocking(db, issue.ref),
     listSubIssues(db, issue.ref),
     listIssueActivity(db, issue.id),
     issue.parentId ? resolveIssue(db, issue.parentId) : Promise.resolve(null),
+    listRuns(db, { issueRef: issue.ref, limit: 20 }),
   ]);
 
   return (
@@ -121,6 +131,34 @@ export default async function IssuePage({ params }: Params) {
                   <IssueList issues={blocking} />
                 </>
               ) : null}
+            </Section>
+          ) : null}
+
+          {runs.length ? (
+            <Section title={`Runs (${runs.length})`}>
+              <ul
+                className="divide-y divide-neutral-800 rounded-lg border border-neutral-800"
+                data-testid="runs"
+              >
+                {runs.map((r) => (
+                  <li key={r.id}>
+                    <Link
+                      href={`/runs/${r.id}`}
+                      className="flex items-center gap-3 px-3 py-2 text-sm hover:bg-neutral-900"
+                    >
+                      <span className="shrink-0 font-mono text-xs text-neutral-500">{r.id.slice(0, 8)}</span>
+                      <span className="flex-1 truncate text-neutral-200">
+                        attempt {r.attempt} · <Actor actor={r.agent} />
+                        {r.runnerName ? ` on ${r.runnerName}` : ""}
+                      </span>
+                      <span className="text-xs text-neutral-500">{formatTime(r.createdAt)}</span>
+                      <span className={`rounded px-2 py-0.5 text-xs ${RUN_STATUS_STYLE[r.status]}`}>
+                        {r.status}
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
             </Section>
           ) : null}
 

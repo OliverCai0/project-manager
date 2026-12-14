@@ -49,6 +49,7 @@ import {
   runnerHeartbeat,
   setPauseState,
 } from "./services/runs";
+import { type SseOptions, streamRunEvents } from "./sse";
 import { API_VERSION } from "./version";
 
 export { API_VERSION } from "./version";
@@ -59,6 +60,8 @@ export interface CreateApiOptions {
   /** Resolve a browser session (e.g. Auth.js) into a principal. Optional. */
   getSessionPrincipal?: (req: Request) => Promise<Principal | null>;
   basePath?: string;
+  /** Tuning for the run-events SSE stream (tests use tiny values). */
+  sse?: SseOptions;
 }
 
 type Env = { Variables: { principal: Principal } };
@@ -257,6 +260,22 @@ export function createApi(opts: CreateApiOptions) {
   app.get("/runs/:id/events", read, async (c) => {
     const after = Number(c.req.query("after") ?? 0) || 0;
     return c.json({ events: await listRunEvents(opts.getDb(), c.req.param("id"), after) });
+  });
+
+  // Live timeline. SSE; the stream closes after a bounded window (Vercel Hobby duration limits)
+  // and EventSource reconnects, resuming from Last-Event-ID (falling back to ?after=).
+  app.get("/runs/:id/events/stream", read, async (c) => {
+    const db = opts.getDb();
+    const runId = c.req.param("id");
+    await getRun(db, runId); // 404 as JSON before committing to a stream
+    const resume = c.req.header("last-event-id") ?? c.req.query("after");
+    const after = Number(resume ?? 0) || 0;
+    return c.newResponse(streamRunEvents(db, runId, after, opts.sse, c.req.raw.signal), 200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    });
   });
 
   app.post("/runs/:id/heartbeat", write, async (c) => {
