@@ -83,18 +83,40 @@ export async function runnerHeartbeat(db: Db, principal: string, input: RunnerHe
   return { runner, ...(await getPauseState(db)) };
 }
 
+/** A runner is "online" if it heartbeated within this window (daemon beats every ~30s). */
+const RUNNER_ONLINE_WINDOW_MS = 2 * 60_000;
+
 export async function listRunners(db: Db) {
   const rows = await db.select().from(runners).orderBy(asc(runners.name));
   const active = await db
-    .select({ runnerId: runs.runnerId, id: runs.id, issueId: runs.issueId, status: runs.status })
+    .select({
+      runnerId: runs.runnerId,
+      id: runs.id,
+      issueId: runs.issueId,
+      status: runs.status,
+      startedAt: runs.startedAt,
+      appKey: apps.key,
+      number: issues.number,
+      title: issues.title,
+    })
     .from(runs)
+    .innerJoin(issues, eq(issues.id, runs.issueId))
+    .innerJoin(apps, eq(apps.id, runs.appId))
     .where(inArray(runs.status, ["claimed", "running"]));
   return rows.map((r) => ({
     ...r,
-    online: Date.now() - r.lastHeartbeatAt.getTime() < 2 * 60_000,
-    activeRuns: active.filter((a) => a.runnerId === r.id),
+    online: Date.now() - r.lastHeartbeatAt.getTime() < RUNNER_ONLINE_WINDOW_MS,
+    activeRuns: active
+      .filter((a) => a.runnerId === r.id)
+      .map(({ appKey, number, title, runnerId: _, ...run }) => ({
+        ...run,
+        issueRef: `${appKey}-${number}`,
+        issueTitle: title,
+      })),
   }));
 }
+
+export type RunnerDto = Awaited<ReturnType<typeof listRunners>>[number];
 
 async function getRunnerByName(db: Db | Tx, name: string, principal: string) {
   const [runner] = await db.select().from(runners).where(eq(runners.name, name)).limit(1);
