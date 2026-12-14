@@ -23,7 +23,13 @@ import { ApiError, fromZod } from "./errors";
 import { handleMcpRequest } from "./mcp";
 import { hasScope, type Principal } from "./principal";
 import { listIssueActivity } from "./services/activity";
-import { createApp as createAppRecord, getAppByKey, listApps, updateApp } from "./services/apps";
+import {
+  countIssuesByState,
+  createApp as createAppRecord,
+  getAppByKey,
+  listApps,
+  updateApp,
+} from "./services/apps";
 import {
   addComment,
   addDependency,
@@ -152,7 +158,11 @@ export function createApi(opts: CreateApiOptions) {
     return c.json(await createAppRecord(opts.getDb(), c.get("principal").id, input), 201);
   });
 
-  app.get("/apps/:key", read, async (c) => c.json(await getAppByKey(opts.getDb(), c.req.param("key"))));
+  app.get("/apps/:key", read, async (c) => {
+    const db = opts.getDb();
+    const record = await getAppByKey(db, c.req.param("key"));
+    return c.json({ ...record, issueCounts: await countIssuesByState(db, record.id) });
+  });
 
   app.patch("/apps/:key", write, async (c) => {
     const input = parse(UpdateAppInput, await jsonBody(c));
