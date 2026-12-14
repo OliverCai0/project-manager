@@ -1,0 +1,47 @@
+import type { Issue, PmClient, Run, RunEventInput, RunUsage } from "@pm/sdk";
+import type { RunnerConfig } from "./config";
+
+/** The subset of the SDK the runner uses (makes the loop testable with a fake). */
+export type RunnerApi = Pick<
+  PmClient,
+  | "runnerHeartbeat"
+  | "claimRun"
+  | "heartbeatRun"
+  | "appendRunEvents"
+  | "finishRun"
+  | "updateIssue"
+  | "addComment"
+>;
+
+export interface Logger {
+  info(msg: string, data?: Record<string, unknown>): void;
+  warn(msg: string, data?: Record<string, unknown>): void;
+  error(msg: string, data?: Record<string, unknown>): void;
+}
+
+export interface RunContext {
+  run: Run;
+  issue: Issue;
+  config: RunnerConfig;
+  api: RunnerApi;
+  /** Aborted when the lease is lost, the runner is paused, or it is shutting down. */
+  signal: AbortSignal;
+  /** Buffered; flushed to the API periodically and at the end. */
+  emit(event: RunEventInput): void;
+  /** Report the working branch (sent with the next heartbeat). */
+  setBranch(branch: string): void;
+  log: Logger;
+}
+
+export interface ExecutionResult {
+  status: "succeeded" | "failed" | "cancelled";
+  summary?: string;
+  error?: string;
+  branch?: string;
+  prUrl?: string;
+  usage?: RunUsage;
+  /** Issue state to set after a successful run (default: in_review). */
+  nextIssueState?: "in_review" | "done";
+}
+
+export type Executor = (ctx: RunContext) => Promise<ExecutionResult>;

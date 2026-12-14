@@ -8,14 +8,10 @@ let db: Db;
 let close: () => Promise<void>;
 let api: Api;
 const tok: Record<string, string> = {};
+// biome-ignore lint/suspicious/noExplicitAny: JSON bodies in tests
+type Res = { status: number; body: any };
 
-// biome-ignore lint/suspicious/noExplicitAny: test helper
-async function call(
-  method: string,
-  path: string,
-  body?: unknown,
-  who = "runner",
-): Promise<{ status: number; body: any }> {
+async function call(method: string, path: string, body?: unknown, who = "runner"): Promise<Res> {
   const res = await api.request(`/api/v1${path}`, {
     method,
     headers: { authorization: `Bearer ${tok[who]}`, "content-type": "application/json" },
@@ -192,6 +188,18 @@ describe("run lifecycle", () => {
       (a: { type: string }) => a.type,
     );
     expect(types.filter((t: string) => t === "run.failed")).toHaveLength(3);
+  });
+
+  it("cancelled runs re-queue without consuming an attempt", async () => {
+    const key = await newApp();
+    const i = await issue(key, { title: "interrupted" });
+    const { run } = (await claim(key)).body;
+    await call("POST", `/runs/${run.id}/finish`, { status: "cancelled", error: "runner shutting down" });
+    expect((await call("GET", `/issues/${i.ref}`)).body).toMatchObject({
+      state: "todo",
+      attemptCount: 0,
+      assignee: null,
+    });
   });
 
   it("expired leases are re-queued on the next claim", async () => {

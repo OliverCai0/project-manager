@@ -126,12 +126,12 @@ export async function expireStaleRuns(db: Db): Promise<string[]> {
 }
 
 /** Return an issue to the queue after a failed/expired run (or block it after too many attempts). */
-async function requeueIssue(tx: Tx, run: Run, type: string, reason: string) {
+async function requeueIssue(tx: Tx, run: Run, type: string, reason: string, countAttempt = true) {
   const [issue] = await tx.select().from(issues).where(eq(issues.id, run.issueId)).limit(1);
   if (!issue) return;
   // Only touch the issue if it is still owned by this run's agent and in progress.
   if (issue.state !== "in_progress" || issue.assignee !== run.agent) return;
-  const attempts = issue.attemptCount + 1;
+  const attempts = issue.attemptCount + (countAttempt ? 1 : 0);
   const blocked = attempts >= MAX_RUN_ATTEMPTS;
   await tx
     .update(issues)
@@ -300,7 +300,14 @@ export async function finishRun(db: Db, principal: string, runId: string, input:
         data: { runId: run.id, prUrl: input.prUrl, summary: input.summary?.slice(0, 500) },
       });
     } else {
-      await requeueIssue(tx, run, `run.${input.status}`, input.error ?? input.status);
+      // Cancellations (pause, shutdown, lost lease) are not the agent's fault: don't burn an attempt.
+      await requeueIssue(
+        tx,
+        run,
+        `run.${input.status}`,
+        input.error ?? input.status,
+        input.status === "failed",
+      );
     }
     return updated;
   });

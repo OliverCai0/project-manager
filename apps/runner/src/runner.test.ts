@@ -1,0 +1,277 @@
+import { createApi } from "@pm/api";
+import { apiTokens, generateToken } from "@pm/db";
+import { createTestDb } from "@pm/db/testing";
+import { type Issue, PmClient, type Run } from "@pm/sdk";
+import { describe, expect, it, vi } from "vitest";
+import { backoffDelay } from "./backoff";
+import type { RunnerConfig } from "./config";
+import { runRunner } from "./runner";
+import type { Executor, Logger, RunnerApi } from "./types";
+
+const quiet: Logger = { info: () => {}, warn: () => {}, error: () => {} };
+
+const config = (over: Partial<RunnerConfig> = {}): RunnerConfig => ({
+  apiUrl: "http://test.local",
+  token: "t",
+  name: "test-runner",
+  hostname: "test",
+  appKeys: ["TT"],
+  agent: "agent:worker",
+  repos: {},
+  workRoot: "/tmp/none",
+  maxConcurrent: 1,
+  pollIntervalMs: 5,
+  heartbeatIntervalMs: 10,
+  executor: "test",
+  version: "0",
+  ...over,
+});
+
+const fakeRun = (id: string): Run =>
+  ({ id, attempt: 1, status: "claimed", agent: "agent:worker" }) as unknown as Run;
+const fakeIssue = (ref: string): Issue => ({ ref, title: ref }) as unknown as Issue;
+
+function fakeApi(over: Partial<RunnerApi> = {}): RunnerApi & { calls: string[] } {
+  const calls: string[] = [];
+  const api = {
+    calls,
+    runnerHeartbeat: vi.fn(async () => {
+      calls.push("runnerHeartbeat");
+      return { runner: {}, paused: false };
+    }),
+    claimRun: vi.fn(async () => {
+      calls.push("claimRun");
+      return { run: null, issue: null, paused: false };
+    }),
+    heartbeatRun: vi.fn(async () => {
+      calls.push("heartbeatRun");
+      return { run: fakeRun("r"), continue: true, paused: false };
+    }),
+    appendRunEvents: vi.fn(async (_id: string, events: unknown[]) => {
+      calls.push(`events:${events.length}`);
+      return { appended: events.length };
+    }),
+    finishRun: vi.fn(async (_id: string, input: { status: string }) => {
+      calls.push(`finish:${input.status}`);
+      return fakeRun("r");
+    }),
+    updateIssue: vi.fn(async () => {
+      calls.push("updateIssue");
+      return fakeIssue("T-1");
+    }),
+    addComment: vi.fn(async () => {
+      calls.push("addComment");
+      return {} as never;
+    }),
+    ...over,
+  };
+  return api as unknown as RunnerApi & { calls: string[] };
+}
+
+describe("backoff", () => {
+  it("grows exponentially with jitter and caps", () => {
+    const mid = () => 0.5;
+    expect(backoffDelay(0)).toBe(0);
+    expect(backoffDelay(1, 2000, 300_000, mid)).toBe(2000);
+    expect(backoffDelay(3, 2000, 300_000, mid)).toBe(8000);
+    expect(backoffDelay(50, 2000, 300_000, mid)).toBe(300_000);
+  });
+});
+
+describe("runner loop (fake API)", () => {
+  it("claims, executes, finishes and moves the issue to review", async () => {
+    let claimed = false;
+    const api = fakeApi({
+      claimRun: vi.fn(async () => {
+        if (claimed) return { run: null, issue: null, paused: false };
+        claimed = true;
+        return { run: fakeRun("r1"), issue: fakeIssue("T-1"), paused: false };
+      }) as never,
+    });
+    const executor: Executor = async (ctx) => {
+      ctx.emit({ type: "log", message: "working" });
+      ctx.setBranch("agent/t-1");
+      return { status: "succeeded", prUrl: "https://github.com/o/r/pull/9", summary: "did it" };
+    };
+    const stats = await runRunner({
+      config: config(),
+      api,
+      executor,
+      log: quiet,
+      signal: new AbortController().signal,
+      maxIterations: 3,
+    });
+    expect(stats.finished).toEqual({ succeeded: 1 });
+    expect(api.finishRun).toHaveBeenCalledWith(
+      "r1",
+      expect.objectContaining({ status: "succeeded", branch: "agent/t-1" }),
+    );
+    expect(api.updateIssue).toHaveBeenCalledWith("T-1", { state: "in_review" });
+    expect(api.calls.some((c) => c.startsWith("events:"))).toBe(true);
+  });
+
+  it("does not claim while paused", async () => {
+    const api = fakeApi({
+      runnerHeartbeat: vi.fn(async () => ({ runner: {}, paused: true, reason: "owner" })) as never,
+    });
+    await runRunner({
+      config: config(),
+      api,
+      executor: vi.fn(),
+      log: quiet,
+      signal: new AbortController().signal,
+      maxIterations: 3,
+    });
+    expect(api.claimRun).not.toHaveBeenCalled();
+  });
+
+  it("survives API outages with backoff and recovers", async () => {
+    vi.useFakeTimers();
+    let n = 0;
+    const api = fakeApi({
+      runnerHeartbeat: vi.fn(async () => {
+        n++;
+        if (n <= 3) throw new Error("ECONNREFUSED");
+        return { runner: {}, paused: false };
+      }) as never,
+    });
+    const done = runRunner({
+      config: config(),
+      api,
+      executor: vi.fn(),
+      log: quiet,
+      signal: new AbortController().signal,
+      maxIterations: 5,
+    });
+    await vi.runAllTimersAsync();
+    const stats = await done;
+    vi.useRealTimers();
+    expect(n).toBe(5);
+    expect(stats.consecutiveFailures).toBe(0); // recovered
+    expect(api.claimRun).toHaveBeenCalledTimes(2); // only on the successful iterations
+  });
+
+  it("aborts the executor when the lease is lost, and reports cancelled", async () => {
+    let claimed = false;
+    let sawAbort = false;
+    const api = fakeApi({
+      claimRun: vi.fn(async () => {
+        if (claimed) return { run: null, issue: null, paused: false };
+        claimed = true;
+        return { run: fakeRun("r2"), issue: fakeIssue("T-2"), paused: false };
+      }) as never,
+      heartbeatRun: vi.fn(async (_id: string, input: { status?: string }) =>
+        // first (start) heartbeat ok, then the lease is gone
+        input.status === "running"
+          ? { run: fakeRun("r2"), continue: true, paused: false }
+          : { run: fakeRun("r2"), continue: false, paused: false },
+      ) as never,
+    });
+    const executor: Executor = (ctx) =>
+      new Promise((resolve) => {
+        ctx.signal.addEventListener("abort", () => {
+          sawAbort = true;
+          resolve({ status: "failed", error: "interrupted" });
+        });
+      });
+    await runRunner({
+      config: config(),
+      api,
+      executor,
+      log: quiet,
+      signal: new AbortController().signal,
+      maxIterations: 1,
+    });
+    expect(sawAbort).toBe(true);
+    expect(api.finishRun).toHaveBeenCalledWith("r2", expect.objectContaining({ status: "cancelled" }));
+    expect(api.updateIssue).not.toHaveBeenCalled();
+  });
+
+  it("executor exceptions become failed runs (never crash the daemon)", async () => {
+    let claimed = false;
+    const api = fakeApi({
+      claimRun: vi.fn(async () => {
+        if (claimed) return { run: null, issue: null, paused: false };
+        claimed = true;
+        return { run: fakeRun("r3"), issue: fakeIssue("T-3"), paused: false };
+      }) as never,
+    });
+    const stats = await runRunner({
+      config: config(),
+      api,
+      executor: async () => {
+        throw new Error("kaboom");
+      },
+      log: quiet,
+      signal: new AbortController().signal,
+      maxIterations: 2,
+    });
+    expect(stats.finished).toEqual({ failed: 1 });
+    expect(api.finishRun).toHaveBeenCalledWith(
+      "r3",
+      expect.objectContaining({ status: "failed", error: "kaboom" }),
+    );
+  });
+
+  it("shutdown cancels in-flight runs and stops", async () => {
+    const shutdown = new AbortController();
+    const api = fakeApi({
+      claimRun: vi.fn(async () => ({ run: fakeRun("r4"), issue: fakeIssue("T-4"), paused: false })) as never,
+    });
+    const executor: Executor = (ctx) =>
+      new Promise((resolve) => {
+        setTimeout(() => shutdown.abort(), 5);
+        ctx.signal.addEventListener("abort", () => resolve({ status: "succeeded" }));
+      });
+    const stats = await runRunner({ config: config(), api, executor, log: quiet, signal: shutdown.signal });
+    expect(stats.finished).toEqual({ cancelled: 1 });
+    expect(api.finishRun).toHaveBeenCalledWith("r4", expect.objectContaining({ status: "cancelled" }));
+  });
+});
+
+describe("runner loop against the real API (in-process)", () => {
+  it("claims a real issue, streams events, finishes, and moves it to in_review", async () => {
+    const { db, close } = await createTestDb();
+    const server = createApi({ getDb: () => db });
+    const mk = async (principal: string, scopes: string[]) => {
+      const t = generateToken();
+      await db
+        .insert(apiTokens)
+        .values({ name: principal, principal, tokenHash: t.hash, prefix: t.prefix, scopes });
+      return new PmClient({
+        baseUrl: "http://test.local",
+        token: t.token,
+        fetch: async (input, init) => server.request(input as string, init),
+      });
+    };
+    const owner = await mk("user:owner", ["admin"]);
+    const runnerClient = await mk("runner:test-runner", ["read", "write"]);
+
+    await owner.createApp({ key: "TT", name: "TT" });
+    const issue = await owner.createIssue("TT", { title: "Real loop", state: "todo" });
+
+    const executor: Executor = async (ctx) => {
+      ctx.emit({ type: "log", message: `working on ${ctx.issue.ref}` });
+      return { status: "succeeded", summary: "all good", prUrl: "https://github.com/o/r/pull/1" };
+    };
+    const stats = await runRunner({
+      config: config(),
+      api: runnerClient,
+      executor,
+      log: quiet,
+      signal: new AbortController().signal,
+      maxIterations: 2,
+    });
+
+    expect(stats.finished).toEqual({ succeeded: 1 });
+    const after = await owner.getIssue(issue.ref);
+    expect(after).toMatchObject({ state: "in_review", assignee: "agent:worker" });
+    const comments = await owner.listComments(issue.ref);
+    expect(comments[0]?.body).toContain("https://github.com/o/r/pull/1");
+    const activityTypes = (await owner.listActivity(issue.ref)).map((a) => a.type);
+    expect(activityTypes).toEqual(
+      expect.arrayContaining(["run.claimed", "run.succeeded", "issue.state_changed"]),
+    );
+    await close();
+  });
+});

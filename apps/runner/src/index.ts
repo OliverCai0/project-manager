@@ -1,31 +1,52 @@
 /**
- * Runner daemon — placeholder (Phase 2).
- *
- * Planned responsibilities (see docs/product/roadmap.md):
- *  - register + heartbeat with the API (outbound HTTPS only)
- *  - claim ready runs with a lease
- *  - create a git worktree per run, launch the agent harness, stream events
- *  - run the pre-PR validation ladder (lint, typecheck, test, build) before opening a PR
- *
- * For now it only verifies connectivity:
- *   PM_API_URL=https://... PM_API_TOKEN=pm_... pnpm --filter @pm/runner dev
+ * Runner daemon entry point.
+ *   pnpm --filter @pm/runner start          (see apps/runner/README.md for config + launchd)
  */
 import { PmClient } from "@pm/sdk";
+import { loadConfig, validateConfig } from "./config";
+import { noopExecutor } from "./executors/noop";
+import { runRunner } from "./runner";
+import type { Executor, Logger } from "./types";
+
+const log: Logger = {
+  info: (msg, data) =>
+    console.log(JSON.stringify({ t: new Date().toISOString(), level: "info", msg, ...data })),
+  warn: (msg, data) =>
+    console.warn(JSON.stringify({ t: new Date().toISOString(), level: "warn", msg, ...data })),
+  error: (msg, data) =>
+    console.error(JSON.stringify({ t: new Date().toISOString(), level: "error", msg, ...data })),
+};
+
+async function loadExecutor(name: string): Promise<Executor> {
+  if (name === "noop") return noopExecutor;
+  // Later executors are loaded lazily so the noop runner has no extra requirements.
+  const mod = await import(`./executors/${name}.ts`).catch(() => null);
+  if (!mod?.default) throw new Error(`unknown executor: ${name}`);
+  return mod.default as Executor;
+}
 
 async function main() {
-  const baseUrl = process.env.PM_API_URL;
-  const token = process.env.PM_API_TOKEN;
-  if (!baseUrl || !token) {
-    console.error("Set PM_API_URL and PM_API_TOKEN");
+  const config = loadConfig();
+  const problems = validateConfig(config);
+  if (problems.length) {
+    for (const p of problems) log.error(`config: ${p}`);
     process.exit(1);
   }
-  const client = new PmClient({ baseUrl, token });
-  const health = await client.health();
-  const me = await client.me();
-  console.log(`connected: api v${health.version} as ${me.id} (${me.scopes.join(",")})`);
+  const executor = await loadExecutor(config.executor);
+  const api = new PmClient({ baseUrl: config.apiUrl, token: config.token });
+
+  const controller = new AbortController();
+  for (const sig of ["SIGINT", "SIGTERM"] as const) {
+    process.on(sig, () => {
+      log.info(`received ${sig}, shutting down`);
+      controller.abort();
+    });
+  }
+  await runRunner({ config, api, executor, log, signal: controller.signal });
+  process.exit(0);
 }
 
 main().catch((err) => {
-  console.error(err);
+  log.error("fatal", { error: err instanceof Error ? err.stack : String(err) });
   process.exit(1);
 });
