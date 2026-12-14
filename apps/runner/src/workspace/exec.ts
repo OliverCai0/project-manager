@@ -17,6 +17,9 @@ const SECRET_ENV = [
   /^VERCEL_.*TOKEN/,
   /^GH_TOKEN$/,
   /^GITHUB_TOKEN$/,
+  // Turborepo remote-cache credentials/config: agents and validation must never read or write
+  // a shared cache (PM-30). TURBO_FORCE etc. are re-added per-call via `extra` where needed.
+  /^TURBO_/,
 ];
 
 export function sanitizedEnv(extra: Record<string, string> = {}, base: NodeJS.ProcessEnv = process.env) {
