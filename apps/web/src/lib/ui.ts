@@ -1,4 +1,4 @@
-import type { IssueState, RiskLevel } from "@pm/shared";
+import type { IssueState, RiskLevel, RunStatus } from "@pm/shared";
 
 export const STATE_STYLE: Record<IssueState, string> = {
   backlog: "bg-neutral-800 text-neutral-400",
@@ -8,6 +8,15 @@ export const STATE_STYLE: Record<IssueState, string> = {
   blocked: "bg-red-950 text-red-300",
   done: "bg-emerald-950 text-emerald-300",
   cancelled: "bg-neutral-900 text-neutral-500 line-through",
+};
+
+export const RUN_STATUS_STYLE: Record<RunStatus, string> = {
+  claimed: "bg-amber-950 text-amber-300",
+  running: "bg-sky-950 text-sky-300",
+  succeeded: "bg-emerald-950 text-emerald-300",
+  failed: "bg-red-950 text-red-300",
+  cancelled: "bg-neutral-900 text-neutral-500",
+  expired: "bg-red-950/60 text-red-400",
 };
 
 export const RISK_STYLE: Record<RiskLevel, string> = {
