@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Issue, Run } from "@pm/sdk";
@@ -7,7 +7,13 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { RunnerConfig } from "../config";
 import type { RunContext } from "../types";
 import { exec, run, sanitizedEnv } from "./exec";
-import { type AgentStepResult, branchName, type PipelineDeps, runPipeline } from "./pipeline";
+import {
+  type AgentStepResult,
+  branchName,
+  type PipelineDeps,
+  removeTurboCaches,
+  runPipeline,
+} from "./pipeline";
 import { parseNameStatus, protectedViolations } from "./protected";
 
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
@@ -35,8 +41,10 @@ beforeEach(async () => {
   await git(["push", "-q", "origin", "HEAD:main"], clone);
 });
 
-function ctx(labels: string[] = []): RunContext & { events: { type: string; message: string }[] } {
-  const events: { type: string; message: string }[] = [];
+type Emitted = { type: string; message: string; data?: Record<string, unknown> };
+
+function ctx(labels: string[] = []): RunContext & { events: Emitted[] } {
+  const events: Emitted[] = [];
   const config = { name: "t", repos: { T1: clone }, workRoot } as unknown as RunnerConfig;
   return {
     events,
@@ -105,9 +113,37 @@ describe("sanitizedEnv", () => {
       AUTH_SECRET: "x",
       AWS_ACCESS_KEY_ID: "x",
       GITHUB_TOKEN: "x",
+      TURBO_TOKEN: "x",
+      TURBO_TEAM: "x",
       HOME: "/h",
     } as NodeJS.ProcessEnv);
     expect(env).toEqual({ PATH: "/bin", HOME: "/h", CI: "true" });
+  });
+});
+
+describe("removeTurboCaches", () => {
+  it("removes every .turbo and node_modules/.cache/turbo without touching the rest", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pm-turbo-"));
+    for (const p of [
+      ".turbo/cache",
+      "apps/web/.turbo",
+      "node_modules/.cache/turbo",
+      "node_modules/some-pkg/dist",
+      ".git/objects",
+      "src",
+    ])
+      await mkdir(join(root, p), { recursive: true });
+    expect((await removeTurboCaches(root)).sort()).toEqual([
+      ".turbo",
+      "apps/web/.turbo",
+      "node_modules/.cache/turbo",
+    ]);
+    expect(existsSync(join(root, ".turbo"))).toBe(false);
+    expect(existsSync(join(root, "apps/web/.turbo"))).toBe(false);
+    expect(existsSync(join(root, "node_modules/.cache/turbo"))).toBe(false);
+    expect(existsSync(join(root, "node_modules/some-pkg/dist"))).toBe(true);
+    expect(existsSync(join(root, ".git/objects"))).toBe(true);
+    expect(await removeTurboCaches(root)).toEqual([]);
   });
 });
 
@@ -162,6 +198,60 @@ describe("pipeline", () => {
       deps({ agent: async () => ({ ok: false, summary: "", error: "stuck" }) }),
     );
     expect(r).toMatchObject({ status: "failed", error: "stuck" });
+  });
+
+  it("runs validation with turbo cache reads forced off and remote-cache creds stripped", async () => {
+    process.env.TURBO_TOKEN = "remote-cache-token";
+    process.env.TURBO_TEAM = "my-team";
+    try {
+      // Fails unless TURBO_FORCE is set and the remote-cache credentials are gone.
+      const probe = {
+        cmd: "node",
+        args: [
+          "-e",
+          "process.exit(process.env.TURBO_FORCE === 'true' && !process.env.TURBO_TOKEN && !process.env.TURBO_TEAM ? 0 : 7)",
+        ],
+      };
+      expect((await runPipeline(ctx(), deps({ validate: [probe] }))).status).toBe("succeeded");
+    } finally {
+      delete process.env.TURBO_TOKEN;
+      delete process.env.TURBO_TEAM;
+    }
+  });
+
+  it("deletes agent-created turbo caches from the worktree before validation", async () => {
+    const agent = writes({
+      ".gitignore": "node_modules/\n.turbo/\n",
+      "src/feature.ts": "export const x = 1;\n",
+      ".turbo/cache/forged-hash.tar.zst": "forged",
+      "apps/web/.turbo/turbo-build.log": "forged",
+      "node_modules/.cache/turbo/forged-hash.tar.zst": "forged",
+    });
+    // Fails if any turbo cache directory survives into the validation step (cwd = worktree).
+    const probe = {
+      cmd: "node",
+      args: [
+        "-e",
+        "const fs=require('fs');process.exit(['.turbo','apps/web/.turbo','node_modules/.cache/turbo'].some(p=>fs.existsSync(p))?8:0)",
+      ],
+    };
+    const c = ctx();
+    expect((await runPipeline(c, deps({ agent, validate: [probe] }))).status).toBe("succeeded");
+    const cleared = c.events.find((e) => e.message === "cleared agent-created turbo caches");
+    expect(((cleared?.data?.removed ?? []) as string[]).sort()).toEqual([
+      ".turbo",
+      "apps/web/.turbo",
+      "node_modules/.cache/turbo",
+    ]);
+  });
+
+  it("records the real duration of each validation command in run events", async () => {
+    const slow = { cmd: "node", args: ["-e", "setTimeout(() => process.exit(0), 60)"] };
+    const c = ctx();
+    expect((await runPipeline(c, deps({ validate: [slow] }))).status).toBe("succeeded");
+    const v = c.events.find((e) => e.type === "validation");
+    expect(v?.data?.durationMs).toBeTypeOf("number");
+    expect(v?.data?.durationMs as number).toBeGreaterThanOrEqual(50);
   });
 
   it("does not leak runner secrets into validation commands", async () => {

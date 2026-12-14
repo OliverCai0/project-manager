@@ -5,8 +5,9 @@
  *   worktree (fresh branch from origin/<base>) → agent → commit → protected-path check
  *   → validation ladder (runner-executed) → push → PR → cleanup (always)
  */
-import { mkdir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import type { Dirent } from "node:fs";
+import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import { join, relative } from "node:path";
 import type { RunUsage } from "@pm/sdk";
 import type { ExecutionResult, RunContext } from "../types";
 import { exec, run, sanitizedEnv } from "./exec";
@@ -44,6 +45,52 @@ export const DEFAULT_VALIDATION = [
   { cmd: "pnpm", args: ["install", "--frozen-lockfile", "--prefer-offline"] },
   { cmd: "pnpm", args: ["validate"] },
 ];
+
+/**
+ * Validation must never replay caches the agent could have forged in the worktree (PM-30):
+ * TURBO_FORCE makes turbo ignore all cache reads; remote-cache creds (TURBO_*) are stripped
+ * by sanitizedEnv.
+ */
+export const VALIDATION_ENV = { CI: "true", TURBO_FORCE: "true" } as const;
+
+/**
+ * Delete every worktree-local Turborepo cache the agent may have written: any `.turbo`
+ * directory (repo root and per-package) and any `node_modules/.cache/turbo`. Does not
+ * descend into `node_modules` or `.git` otherwise. Returns the removed paths.
+ */
+export async function removeTurboCaches(root: string): Promise<string[]> {
+  const removed: string[] = [];
+  const walk = async (dir: string): Promise<void> => {
+    let entries: Dirent[];
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name === ".git") continue;
+      const path = join(dir, entry.name);
+      if (entry.name === ".turbo") {
+        await rm(path, { recursive: true, force: true });
+        removed.push(relative(root, path));
+      } else if (entry.name === "node_modules") {
+        const cache = join(path, ".cache", "turbo");
+        const exists = await stat(cache).then(
+          () => true,
+          () => false,
+        );
+        if (exists) {
+          await rm(cache, { recursive: true, force: true });
+          removed.push(relative(root, cache));
+        }
+      } else {
+        await walk(path);
+      }
+    }
+  };
+  await walk(root);
+  return removed;
+}
 
 export function branchName(issueRef: string, runId: string): string {
   return `agent/${issueRef.toLowerCase()}-${runId.slice(0, 8)}`;
@@ -127,20 +174,25 @@ export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<
       };
     }
 
-    // 5. Validation ladder, executed by the runner (never trusted to the agent).
+    // 5. Validation ladder, executed by the runner (never trusted to the agent). The agent could
+    // have forged green turbo caches in the worktree, so they are deleted and cache reads are
+    // force-disabled for every validation command (PM-30).
+    const clearedCaches = await removeTurboCaches(dir);
+    if (clearedCaches.length) step("cleared agent-created turbo caches", { removed: clearedCaches });
     for (const { cmd, args } of deps.validate ?? DEFAULT_VALIDATION) {
       const label = `${cmd} ${args.join(" ")}`;
       step(`validating: ${label}`);
+      const startedAt = Date.now();
       const r = await exec(cmd, args, {
         cwd: dir,
-        env: sanitizedEnv({ CI: "true" }),
+        env: sanitizedEnv(VALIDATION_ENV),
         signal: ctx.signal,
         timeoutMs: deps.validateTimeoutMs ?? 20 * 60_000,
       });
       ctx.emit({
         type: "validation",
         message: `${label} → exit ${r.code}`,
-        data: { ok: r.code === 0, tail: r.tail.slice(-8000) },
+        data: { ok: r.code === 0, durationMs: Date.now() - startedAt, tail: r.tail.slice(-8000) },
       });
       if (r.code !== 0) {
         return { status: "failed", error: `validation failed: ${label} (exit ${r.code})`, usage, branch };
