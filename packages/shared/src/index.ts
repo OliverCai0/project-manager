@@ -113,3 +113,78 @@ export const AddDependencyInput = z.object({
   blockedByRef: z.string().min(1),
 });
 export type AddDependencyInput = z.infer<typeof AddDependencyInput>;
+
+// ---------- Runs / runners ----------
+
+export const RUN_STATUSES = ["claimed", "running", "succeeded", "failed", "cancelled", "expired"] as const;
+export const RunStatus = z.enum(RUN_STATUSES);
+export type RunStatus = z.infer<typeof RunStatus>;
+export const ACTIVE_RUN_STATUSES = ["claimed", "running"] as const satisfies readonly RunStatus[];
+
+/** Labels that make an issue ineligible for automatic claiming. */
+export const UNCLAIMABLE_LABELS = ["epic", "needs-owner"] as const;
+/** After this many failed/expired attempts an issue is moved to `blocked`. */
+export const MAX_RUN_ATTEMPTS = 3;
+/** Lease length granted on claim and on each heartbeat. */
+export const RUN_LEASE_SECONDS = 300;
+
+const RunnerName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, "lowercase letters, digits and dashes");
+
+export const RunnerHeartbeatInput = z.object({
+  name: RunnerName,
+  hostname: z.string().max(255).optional(),
+  capabilities: z.array(z.string().max(50)).max(50).default([]),
+  version: z.string().max(50).optional(),
+});
+export type RunnerHeartbeatInput = z.infer<typeof RunnerHeartbeatInput>;
+
+export const ClaimRunInput = z.object({
+  runnerName: RunnerName,
+  appKeys: z.array(AppKey).min(1).max(50),
+  /** Principal the work is done as, e.g. "agent:worker". Recorded as the issue assignee. */
+  agent: z
+    .string()
+    .regex(/^agent:[a-z0-9][a-z0-9-]*$/)
+    .default("agent:worker"),
+});
+export type ClaimRunInput = z.infer<typeof ClaimRunInput>;
+
+export const RunHeartbeatInput = z.object({
+  status: z.enum(["claimed", "running"]).optional(),
+  branch: z.string().max(255).optional(),
+});
+export type RunHeartbeatInput = z.infer<typeof RunHeartbeatInput>;
+
+export const RunEventInput = z.object({
+  type: z.enum(["log", "message", "tool", "status", "error", "validation"]),
+  message: z.string().max(20_000),
+  data: z.record(z.string(), z.unknown()).optional(),
+});
+export const AppendRunEventsInput = z.object({ events: z.array(RunEventInput).min(1).max(200) });
+export type AppendRunEventsInput = z.infer<typeof AppendRunEventsInput>;
+
+export const RunUsage = z
+  .object({
+    inputTokens: z.number().int().min(0).optional(),
+    outputTokens: z.number().int().min(0).optional(),
+    cacheReadTokens: z.number().int().min(0).optional(),
+    cacheWriteTokens: z.number().int().min(0).optional(),
+    costUsd: z.number().min(0).optional(),
+    model: z.string().max(100).optional(),
+    durationMs: z.number().int().min(0).optional(),
+  })
+  .partial();
+export type RunUsage = z.infer<typeof RunUsage>;
+
+export const FinishRunInput = z.object({
+  status: z.enum(["succeeded", "failed", "cancelled"]),
+  summary: z.string().max(20_000).optional(),
+  error: z.string().max(20_000).optional(),
+  branch: z.string().max(255).optional(),
+  prUrl: z.url().optional(),
+  usage: RunUsage.optional(),
+});
+export type FinishRunInput = z.infer<typeof FinishRunInput>;
+
+export const SetPauseInput = z.object({ paused: z.boolean(), reason: z.string().max(500).optional() });
+export type SetPauseInput = z.infer<typeof SetPauseInput>;

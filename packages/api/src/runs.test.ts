@@ -1,0 +1,225 @@
+import { apiTokens, type Db, generateToken, runs } from "@pm/db";
+import { createTestDb } from "@pm/db/testing";
+import { eq, sql } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { type Api, createApi } from "./app";
+
+let db: Db;
+let close: () => Promise<void>;
+let api: Api;
+const tok: Record<string, string> = {};
+
+// biome-ignore lint/suspicious/noExplicitAny: test helper
+async function call(
+  method: string,
+  path: string,
+  body?: unknown,
+  who = "runner",
+): Promise<{ status: number; body: any }> {
+  const res = await api.request(`/api/v1${path}`, {
+    method,
+    headers: { authorization: `Bearer ${tok[who]}`, "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, body: await res.json() };
+}
+
+async function mkToken(name: string, principal: string, scopes: string[]) {
+  const t = generateToken();
+  await db.insert(apiTokens).values({ name, principal, tokenHash: t.hash, prefix: t.prefix, scopes });
+  tok[name] = t.token;
+}
+
+let seq = 0;
+async function newApp() {
+  const key = `R${++seq}X`;
+  expect((await call("POST", "/apps", { key, name: key }, "owner")).status).toBe(201);
+  return key;
+}
+const issue = async (key: string, body: Record<string, unknown>) =>
+  (await call("POST", `/apps/${key}/issues`, { state: "todo", ...body }, "owner")).body;
+const claim = (key: string, who = "runner", runnerName = "mac") =>
+  call("POST", "/runs/claim", { runnerName, appKeys: [key], agent: "agent:worker" }, who);
+
+beforeAll(async () => {
+  ({ db, close } = await createTestDb());
+  api = createApi({ getDb: () => db });
+  await mkToken("owner", "user:owner", ["admin"]);
+  await mkToken("runner", "runner:mac", ["read", "write"]);
+  await mkToken("other", "runner:other", ["read", "write"]);
+  expect((await call("POST", "/runners/heartbeat", { name: "mac", hostname: "mbp" })).status).toBe(200);
+  expect((await call("POST", "/runners/heartbeat", { name: "other" }, "other")).status).toBe(200);
+});
+
+afterAll(async () => close());
+
+beforeEach(async () => {
+  await call("PUT", "/settings/pause", { paused: false }, "owner");
+});
+
+describe("runners", () => {
+  it("cannot hijack another principal's runner name", async () => {
+    expect((await call("POST", "/runners/heartbeat", { name: "mac" }, "other")).status).toBe(403);
+  });
+  it("lists runners as online", async () => {
+    const { body } = await call("GET", "/runners");
+    expect(body.runners.find((r: { name: string }) => r.name === "mac")).toMatchObject({ online: true });
+  });
+  it("must register before claiming", async () => {
+    const key = await newApp();
+    const res = await call("POST", "/runs/claim", { runnerName: "ghost", appKeys: [key] });
+    expect(res.status).toBe(409);
+  });
+});
+
+describe("claiming", () => {
+  it("claims the highest-priority ready issue and skips ineligible ones", async () => {
+    const key = await newApp();
+    await issue(key, { title: "epic", priority: 1, labels: ["epic"] });
+    await issue(key, { title: "needs owner", priority: 1, labels: ["needs-owner"] });
+    await issue(key, { title: "assigned", priority: 1, assignee: "agent:someone" });
+    await issue(key, { title: "backlog", priority: 1, state: "backlog" });
+    const blocker = await issue(key, { title: "blocker", priority: 4 });
+    const blocked = await issue(key, { title: "blocked", priority: 1 });
+    await call("POST", `/issues/${blocked.ref}/dependencies`, { blockedByRef: blocker.ref }, "owner");
+    const low = await issue(key, { title: "low", priority: 3 });
+
+    const first = await claim(key);
+    expect(first.status).toBe(200);
+    expect(first.body.issue.ref).toBe(low.ref); // priority 3 beats blocker's 4; blocked/epic/etc skipped
+    expect(first.body.issue).toMatchObject({ state: "in_progress", assignee: "agent:worker" });
+    expect(first.body.run).toMatchObject({ status: "claimed", attempt: 1 });
+
+    const second = await claim(key);
+    expect(second.body.issue.ref).toBe(blocker.ref);
+    expect((await claim(key)).body.run).toBeNull(); // nothing else is eligible
+  });
+
+  it("never claims the same issue twice under concurrent claims", async () => {
+    const key = await newApp();
+    await Promise.all([1, 2, 3].map((n) => issue(key, { title: `c${n}` })));
+    const results = await Promise.all(Array.from({ length: 8 }, () => claim(key)));
+    const refs = results.map((r) => r.body.issue?.ref).filter(Boolean);
+    expect(refs).toHaveLength(3);
+    expect(new Set(refs).size).toBe(3);
+  });
+
+  it("global pause stops claims and only admins can toggle it", async () => {
+    const key = await newApp();
+    await issue(key, { title: "waiting" });
+    expect((await call("PUT", "/settings/pause", { paused: true }, "runner")).status).toBe(403);
+    expect(
+      (await call("PUT", "/settings/pause", { paused: true, reason: "maintenance" }, "owner")).body,
+    ).toMatchObject({
+      paused: true,
+      reason: "maintenance",
+    });
+    expect((await claim(key)).body).toMatchObject({ run: null, paused: true });
+    await call("PUT", "/settings/pause", { paused: false }, "owner");
+    expect((await claim(key)).body.issue.title).toBe("waiting");
+  });
+});
+
+describe("run lifecycle", () => {
+  it("heartbeat extends the lease and marks running; events append and list in order", async () => {
+    const key = await newApp();
+    await issue(key, { title: "work" });
+    const { run } = (await claim(key)).body;
+    const before = new Date(run.leaseExpiresAt).getTime();
+    await new Promise((r) => setTimeout(r, 20));
+    const hb = await call("POST", `/runs/${run.id}/heartbeat`, { status: "running", branch: "agent/x" });
+    expect(hb.body).toMatchObject({ continue: true, paused: false });
+    expect(hb.body.run.status).toBe("running");
+    expect(hb.body.run.startedAt).toBeTruthy();
+    expect(new Date(hb.body.run.leaseExpiresAt).getTime()).toBeGreaterThan(before);
+
+    await call("POST", `/runs/${run.id}/events`, {
+      events: [
+        { type: "log", message: "a" },
+        { type: "tool", message: "b" },
+      ],
+    });
+    await call("POST", `/runs/${run.id}/events`, { events: [{ type: "log", message: "c" }] });
+    const all = (await call("GET", `/runs/${run.id}/events`)).body.events;
+    expect(all.map((e: { message: string }) => e.message)).toEqual(["a", "b", "c"]);
+    const after = (await call("GET", `/runs/${run.id}/events?after=${all[1].id}`)).body.events;
+    expect(after.map((e: { message: string }) => e.message)).toEqual(["c"]);
+  });
+
+  it("other runners cannot touch a run", async () => {
+    const key = await newApp();
+    await issue(key, { title: "mine" });
+    const { run } = (await claim(key)).body;
+    expect((await call("POST", `/runs/${run.id}/heartbeat`, {}, "other")).status).toBe(403);
+    expect((await call("POST", `/runs/${run.id}/finish`, { status: "failed" }, "other")).status).toBe(403);
+  });
+
+  it("success records PR + usage and leaves the issue to the agent", async () => {
+    const key = await newApp();
+    const i = await issue(key, { title: "ship" });
+    const { run } = (await claim(key)).body;
+    const fin = await call("POST", `/runs/${run.id}/finish`, {
+      status: "succeeded",
+      prUrl: "https://github.com/o/r/pull/1",
+      summary: "done",
+      usage: { inputTokens: 10, outputTokens: 5, model: "claude" },
+    });
+    expect(fin.body).toMatchObject({ status: "succeeded", prUrl: "https://github.com/o/r/pull/1" });
+    expect((await call("GET", `/issues/${i.ref}`)).body).toMatchObject({
+      state: "in_progress",
+      attemptCount: 0,
+    });
+    expect((await call("POST", `/runs/${run.id}/finish`, { status: "failed" })).status).toBe(409);
+    const hb = await call("POST", `/runs/${run.id}/heartbeat`, {});
+    expect(hb.body.continue).toBe(false);
+  });
+
+  it("failure re-queues the issue and blocks it after 3 attempts", async () => {
+    const key = await newApp();
+    const i = await issue(key, { title: "flaky" });
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const { run } = (await claim(key)).body;
+      expect(run.attempt).toBe(attempt);
+      await call("POST", `/runs/${run.id}/finish`, { status: "failed", error: `boom ${attempt}` });
+    }
+    expect((await call("GET", `/issues/${i.ref}`)).body).toMatchObject({
+      state: "blocked",
+      attemptCount: 3,
+      assignee: null,
+    });
+    expect((await claim(key)).body.run).toBeNull();
+    const types = (await call("GET", `/issues/${i.ref}/activity`)).body.activity.map(
+      (a: { type: string }) => a.type,
+    );
+    expect(types.filter((t: string) => t === "run.failed")).toHaveLength(3);
+  });
+
+  it("expired leases are re-queued on the next claim", async () => {
+    const key = await newApp();
+    const i = await issue(key, { title: "abandoned" });
+    const { run } = (await claim(key)).body;
+    await db
+      .update(runs)
+      .set({ leaseExpiresAt: sql`now() - interval '1 minute'` })
+      .where(eq(runs.id, run.id));
+
+    const next = await claim(key);
+    expect(next.body.issue.ref).toBe(i.ref); // swept and immediately re-claimable
+    expect(next.body.run.attempt).toBe(2);
+    expect((await call("GET", `/runs/${run.id}`)).body).toMatchObject({
+      status: "expired",
+      error: "lease expired",
+    });
+    const hb = await call("POST", `/runs/${run.id}/heartbeat`, {});
+    expect(hb.body.continue).toBe(false); // the old worker is told to stop
+  });
+
+  it("lists runs by issue and status", async () => {
+    const key = await newApp();
+    const i = await issue(key, { title: "listed" });
+    await claim(key);
+    const { body } = await call("GET", `/runs?issue=${i.ref}&status=claimed`);
+    expect(body.runs).toHaveLength(1);
+    expect(body.runs[0]).toMatchObject({ issueRef: i.ref, runnerName: "mac" });
+  });
+});

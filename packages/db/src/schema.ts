@@ -1,4 +1,4 @@
-import { ISSUE_STATES, RISK_LEVELS, TRUST_LEVELS } from "@pm/shared";
+import { ISSUE_STATES, RISK_LEVELS, RUN_STATUSES, TRUST_LEVELS } from "@pm/shared";
 import { sql } from "drizzle-orm";
 import {
   bigserial,
@@ -18,6 +18,7 @@ import {
 export const issueState = pgEnum("issue_state", ISSUE_STATES);
 export const riskLevel = pgEnum("risk_level", RISK_LEVELS);
 export const trustLevel = pgEnum("trust_level", TRUST_LEVELS);
+export const runStatus = pgEnum("run_status", RUN_STATUSES);
 
 const timestamps = {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -140,8 +141,85 @@ export const apiTokens = pgTable(
   (t) => [uniqueIndex("api_tokens_hash_uq").on(t.tokenHash)],
 );
 
+/** A machine that executes agent runs (e.g. the owner's MacBook). */
+export const runners = pgTable(
+  "runners",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    /** Principal of the token that registered it, e.g. "runner:macbook". */
+    principal: text("principal").notNull(),
+    hostname: text("hostname"),
+    version: text("version"),
+    capabilities: text("capabilities").array().notNull().default(sql`'{}'::text[]`),
+    lastHeartbeatAt: timestamp("last_heartbeat_at", { withTimezone: true }).notNull().defaultNow(),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("runners_name_uq").on(t.name)],
+);
+
+/** One attempt by an agent at an issue, executed by a runner under a lease. */
+export const runs = pgTable(
+  "runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    issueId: uuid("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    appId: uuid("app_id")
+      .notNull()
+      .references(() => apps.id, { onDelete: "cascade" }),
+    runnerId: uuid("runner_id").references(() => runners.id, { onDelete: "set null" }),
+    /** Agent principal doing the work, e.g. "agent:worker". */
+    agent: text("agent").notNull(),
+    status: runStatus("status").notNull().default("claimed"),
+    attempt: integer("attempt").notNull().default(1),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }).notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    branch: text("branch"),
+    prUrl: text("pr_url"),
+    summary: text("summary"),
+    error: text("error"),
+    usage: jsonb("usage").$type<Record<string, unknown>>(),
+    ...timestamps,
+  },
+  (t) => [
+    index("runs_issue_idx").on(t.issueId, t.createdAt),
+    index("runs_status_lease_idx").on(t.status, t.leaseExpiresAt),
+    index("runs_runner_idx").on(t.runnerId, t.status),
+  ],
+);
+
+/** Append-only stream of what happened during a run (feeds the live timeline). */
+export const runEvents = pgTable(
+  "run_events",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => runs.id, { onDelete: "cascade" }),
+    type: text("type").notNull(),
+    message: text("message").notNull(),
+    data: jsonb("data").$type<Record<string, unknown>>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("run_events_run_idx").on(t.runId, t.id)],
+);
+
+/** Global key/value settings (e.g. "runners.paused"). */
+export const settings = pgTable("settings", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").$type<unknown>().notNull(),
+  updatedBy: text("updated_by").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export type App = typeof apps.$inferSelect;
 export type Issue = typeof issues.$inferSelect;
 export type Comment = typeof comments.$inferSelect;
 export type Activity = typeof activity.$inferSelect;
 export type ApiToken = typeof apiTokens.$inferSelect;
+export type Runner = typeof runners.$inferSelect;
+export type Run = typeof runs.$inferSelect;
+export type RunEvent = typeof runEvents.$inferSelect;

@@ -60,6 +60,44 @@ export interface ActivityEntry {
   createdAt: string;
 }
 
+export type RunStatus = "claimed" | "running" | "succeeded" | "failed" | "cancelled" | "expired";
+
+export interface Run {
+  id: string;
+  issueId: string;
+  appId: string;
+  runnerId: string | null;
+  agent: string;
+  status: RunStatus;
+  attempt: number;
+  leaseExpiresAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  branch: string | null;
+  prUrl: string | null;
+  summary: string | null;
+  error: string | null;
+  usage: Record<string, unknown> | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RunEventInput {
+  type: "log" | "message" | "tool" | "status" | "error" | "validation";
+  message: string;
+  data?: Record<string, unknown>;
+}
+
+export interface RunUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  costUsd?: number;
+  model?: string;
+  durationMs?: number;
+}
+
 export class PmApiError extends Error {
   constructor(
     readonly status: number,
@@ -178,6 +216,44 @@ export class PmClient {
       "DELETE",
       `/issues/${encodeURIComponent(ref)}/dependencies/${encodeURIComponent(blockedByRef)}`,
     );
+  }
+
+  // runners & runs
+  runnerHeartbeat(input: { name: string; hostname?: string; capabilities?: string[]; version?: string }) {
+    return this.req<{ runner: unknown; paused: boolean; reason?: string }>(
+      "POST",
+      "/runners/heartbeat",
+      input,
+    );
+  }
+  getPause() {
+    return this.req<{ paused: boolean; reason?: string }>("GET", "/settings/pause");
+  }
+  claimRun(input: { runnerName: string; appKeys: string[]; agent?: string }) {
+    return this.req<{ run: Run | null; issue: Issue | null; paused: boolean }>("POST", "/runs/claim", input);
+  }
+  heartbeatRun(runId: string, input: { status?: "claimed" | "running"; branch?: string } = {}) {
+    return this.req<{ run: Run; continue: boolean; paused: boolean }>(
+      "POST",
+      `/runs/${runId}/heartbeat`,
+      input,
+    );
+  }
+  appendRunEvents(runId: string, events: RunEventInput[]) {
+    return this.req<{ appended: number }>("POST", `/runs/${runId}/events`, { events });
+  }
+  finishRun(
+    runId: string,
+    input: {
+      status: "succeeded" | "failed" | "cancelled";
+      summary?: string;
+      error?: string;
+      branch?: string;
+      prUrl?: string;
+      usage?: RunUsage;
+    },
+  ) {
+    return this.req<Run>("POST", `/runs/${runId}/finish`, input);
   }
 
   // activity
