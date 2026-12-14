@@ -1,0 +1,176 @@
+import { existsSync } from "node:fs";
+import { mkdtemp, readdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Issue, Run } from "@pm/sdk";
+import { beforeEach, describe, expect, it } from "vitest";
+import type { RunnerConfig } from "../config";
+import type { RunContext } from "../types";
+import { exec, run, sanitizedEnv } from "./exec";
+import { type AgentStepResult, branchName, type PipelineDeps, runPipeline } from "./pipeline";
+import { parseNameStatus, protectedViolations } from "./protected";
+
+const quiet = { info: () => {}, warn: () => {}, error: () => {} };
+const ok = { cmd: "node", args: ["-e", "process.exit(0)"] };
+const bad = { cmd: "node", args: ["-e", "console.log('boom'); process.exit(3)"] };
+
+let origin: string;
+let clone: string;
+let workRoot: string;
+
+async function git(args: string[], cwd: string) {
+  return run("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], cwd);
+}
+
+beforeEach(async () => {
+  const root = await mkdtemp(join(tmpdir(), "pm-pipeline-"));
+  origin = join(root, "origin.git");
+  clone = join(root, "clone");
+  workRoot = join(root, "work");
+  await run("git", ["init", "-q", "--bare", "-b", "main", origin], root);
+  await run("git", ["clone", "-q", origin, clone], root);
+  await writeFile(join(clone, "README.md"), "hello\n");
+  await git(["add", "-A"], clone);
+  await git(["commit", "-q", "-m", "init"], clone);
+  await git(["push", "-q", "origin", "HEAD:main"], clone);
+});
+
+function ctx(labels: string[] = []): RunContext & { events: { type: string; message: string }[] } {
+  const events: { type: string; message: string }[] = [];
+  const config = { name: "t", repos: { T1: clone }, workRoot } as unknown as RunnerConfig;
+  return {
+    events,
+    run: { id: "abcdef1234567890", attempt: 1 } as unknown as Run,
+    issue: {
+      ref: "T1-7",
+      appKey: "T1",
+      title: "Do thing",
+      labels,
+      acceptanceCriteria: "- works",
+    } as unknown as Issue,
+    config,
+    api: {} as never,
+    signal: new AbortController().signal,
+    emit: (e) => events.push(e),
+    setBranch: () => {},
+    log: quiet,
+  };
+}
+
+const writes =
+  (files: Record<string, string>, result: Partial<AgentStepResult> = {}) =>
+  async (_c: RunContext, dir: string): Promise<AgentStepResult> => {
+    for (const [p, content] of Object.entries(files)) {
+      await exec("mkdir", ["-p", join(dir, p, "..")], { cwd: dir });
+      await writeFile(join(dir, p), content);
+    }
+    return { ok: true, summary: "made changes", ...result };
+  };
+
+function deps(over: Partial<PipelineDeps> = {}): PipelineDeps & { prs: unknown[] } {
+  const prs: unknown[] = [];
+  return {
+    prs,
+    agent: writes({ "src/feature.ts": "export const x = 1;\n" }),
+    validate: [ok],
+    openPr: async (o) => {
+      prs.push(o);
+      return "https://github.com/o/r/pull/42";
+    },
+    ...over,
+  };
+}
+
+describe("protected paths", () => {
+  it("parses name-status and flags protected files", () => {
+    const files = parseNameStatus(
+      "M\tsrc/a.ts\nA\ttests/critical/new.spec.ts\nM\t.github/workflows/ci.yml\nA\tpackages/db/migrations/0002_x.sql\nM\tpackages/db/migrations/meta/_journal.json\nM\tpackages/db/migrations/0000_init.sql\nR100\told.ts\tnew.ts",
+    );
+    expect(files.at(-1)).toEqual({ status: "R", path: "new.ts" });
+    expect(protectedViolations(files, [])).toEqual([
+      "tests/critical/new.spec.ts",
+      ".github/workflows/ci.yml",
+      "packages/db/migrations/0000_init.sql (existing migrations must not be modified)",
+    ]);
+    expect(protectedViolations(files, ["allow-protected"])).toEqual([]);
+  });
+});
+
+describe("sanitizedEnv", () => {
+  it("strips tokens and secrets from child environments", () => {
+    const env = sanitizedEnv({ CI: "true" }, {
+      PATH: "/bin",
+      PM_RUNNER_TOKEN: "x",
+      PM_API_TOKEN: "x",
+      AUTH_SECRET: "x",
+      AWS_ACCESS_KEY_ID: "x",
+      GITHUB_TOKEN: "x",
+      HOME: "/h",
+    } as NodeJS.ProcessEnv);
+    expect(env).toEqual({ PATH: "/bin", HOME: "/h", CI: "true" });
+  });
+});
+
+describe("pipeline", () => {
+  it("happy path: worktree → agent → commit → validate → push → PR → cleanup", async () => {
+    const c = ctx();
+    const d = deps();
+    const result = await runPipeline(c, d);
+    expect(result).toMatchObject({ status: "succeeded", prUrl: "https://github.com/o/r/pull/42" });
+    const branch = branchName("T1-7", "abcdef1234567890");
+    expect(result.branch).toBe(branch);
+    // branch was pushed with the agent's commit
+    const files = await run("git", ["ls-tree", "-r", "--name-only", branch], origin);
+    expect(files.split("\n")).toContain("src/feature.ts");
+    // PR body carries the issue + validation evidence
+    expect(JSON.stringify(d.prs[0])).toContain("T1-7");
+    // worktree cleaned up
+    expect(existsSync(workRoot) ? await readdir(workRoot) : []).toEqual([]);
+    expect(await run("git", ["worktree", "list"], clone)).not.toContain("t1-7");
+  });
+
+  it("never opens a PR when validation fails", async () => {
+    const d = deps({ validate: [ok, bad] });
+    const c = ctx();
+    const result = await runPipeline(c, d);
+    expect(result.status).toBe("failed");
+    expect(result.error).toContain("validation failed");
+    expect(d.prs).toHaveLength(0);
+    // nothing pushed
+    expect(
+      (await exec("git", ["rev-parse", "--verify", result.branch ?? "x"], { cwd: origin })).code,
+    ).not.toBe(0);
+    expect(c.events.some((e) => e.type === "validation" && e.message.includes("exit 3"))).toBe(true);
+  });
+
+  it("fails on protected paths unless the issue is labeled allow-protected", async () => {
+    const agent = writes({ "tests/critical/x.spec.ts": "// weakened\n" });
+    const blocked = await runPipeline(ctx(), deps({ agent }));
+    expect(blocked.status).toBe("failed");
+    expect(blocked.error).toContain("tests/critical/x.spec.ts");
+
+    const allowed = await runPipeline(ctx(["allow-protected"]), deps({ agent }));
+    expect(allowed.status).toBe("succeeded");
+  });
+
+  it("fails when the agent changes nothing or reports failure", async () => {
+    expect((await runPipeline(ctx(), deps({ agent: async () => ({ ok: true, summary: "" }) }))).error).toBe(
+      "agent made no changes",
+    );
+    const r = await runPipeline(
+      ctx(),
+      deps({ agent: async () => ({ ok: false, summary: "", error: "stuck" }) }),
+    );
+    expect(r).toMatchObject({ status: "failed", error: "stuck" });
+  });
+
+  it("does not leak runner secrets into validation commands", async () => {
+    process.env.PM_RUNNER_TOKEN = "super-secret";
+    try {
+      const probe = { cmd: "node", args: ["-e", "process.exit(process.env.PM_RUNNER_TOKEN ? 9 : 0)"] };
+      expect((await runPipeline(ctx(), deps({ validate: [probe] }))).status).toBe("succeeded");
+    } finally {
+      delete process.env.PM_RUNNER_TOKEN;
+    }
+  });
+});

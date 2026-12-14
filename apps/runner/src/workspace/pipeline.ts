@@ -1,0 +1,172 @@
+/**
+ * The work pipeline every agent run goes through. The agent step is pluggable (PM-15: Claude Code);
+ * everything around it is enforced by the runner, not trusted to the agent:
+ *
+ *   worktree (fresh branch from origin/<base>) → agent → commit → protected-path check
+ *   → validation ladder (runner-executed) → push → PR → cleanup (always)
+ */
+import { mkdir, rm } from "node:fs/promises";
+import { join } from "node:path";
+import type { RunUsage } from "@pm/sdk";
+import type { ExecutionResult, RunContext } from "../types";
+import { exec, run, sanitizedEnv } from "./exec";
+import { type ChangedFile, parseNameStatus, protectedViolations } from "./protected";
+
+export interface AgentStepResult {
+  ok: boolean;
+  /** One-paragraph summary for the PR body / issue comment. */
+  summary: string;
+  /** Suggested commit / PR title. */
+  title?: string;
+  error?: string;
+  usage?: RunUsage;
+}
+
+export interface PipelineDeps {
+  /** Runs the agent inside `dir` (the worktree). */
+  agent: (ctx: RunContext, dir: string) => Promise<AgentStepResult>;
+  /** Validation command run by the runner in the worktree (default: pnpm install + pnpm validate). */
+  validate?: { cmd: string; args: string[] }[];
+  /** Opens the PR and returns its URL. Default uses the `gh` CLI (owner's login). */
+  openPr?: (opts: {
+    dir: string;
+    branch: string;
+    base: string;
+    title: string;
+    body: string;
+  }) => Promise<string>;
+  baseBranch?: string;
+  remote?: string;
+  validateTimeoutMs?: number;
+}
+
+export const DEFAULT_VALIDATION = [
+  { cmd: "pnpm", args: ["install", "--frozen-lockfile", "--prefer-offline"] },
+  { cmd: "pnpm", args: ["validate"] },
+];
+
+export function branchName(issueRef: string, runId: string): string {
+  return `agent/${issueRef.toLowerCase()}-${runId.slice(0, 8)}`;
+}
+
+async function ghCreatePr(opts: { dir: string; branch: string; base: string; title: string; body: string }) {
+  const out = await run(
+    "gh",
+    ["pr", "create", "--base", opts.base, "--head", opts.branch, "--title", opts.title, "--body", opts.body],
+    opts.dir,
+  );
+  const url = out.split("\n").find((l) => l.startsWith("https://"));
+  if (!url) throw new Error(`gh pr create returned no URL: ${out}`);
+  return url;
+}
+
+export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<ExecutionResult> {
+  const { issue, run: runRow, config } = ctx;
+  const repo = config.repos[issue.appKey];
+  if (!repo) return { status: "failed", error: `no local repo configured for app ${issue.appKey}` };
+
+  const remote = deps.remote ?? "origin";
+  const base = deps.baseBranch ?? "main";
+  const branch = branchName(issue.ref, runRow.id);
+  const dir = join(config.workRoot, `${issue.ref.toLowerCase()}-${runRow.id.slice(0, 8)}`);
+  const step = (message: string, data?: Record<string, unknown>) => {
+    ctx.emit({ type: "status", message, data });
+    ctx.log.info(message, { run: runRow.id, ...data });
+  };
+
+  let usage: RunUsage | undefined;
+  try {
+    // 1. Fresh worktree on a new branch from the latest remote base.
+    await mkdir(config.workRoot, { recursive: true });
+    step(`fetching ${remote}/${base}`);
+    await run("git", ["fetch", remote, base], repo, ctx.signal);
+    await run("git", ["worktree", "add", "-b", branch, dir, `${remote}/${base}`], repo, ctx.signal);
+    ctx.setBranch(branch);
+    step("worktree ready", { dir, branch });
+
+    // 2. Agent does the work.
+    const agent = await deps.agent(ctx, dir);
+    usage = agent.usage;
+    if (!agent.ok) return { status: "failed", error: agent.error ?? "agent reported failure", usage, branch };
+
+    // 3. Commit anything the agent left uncommitted.
+    await run("git", ["add", "-A"], dir);
+    const dirty = (await exec("git", ["diff", "--cached", "--quiet"], { cwd: dir })).code !== 0;
+    const title = agent.title?.trim() || `${issue.ref}: ${issue.title}`;
+    if (dirty) {
+      await run(
+        "git",
+        [
+          "-c",
+          "user.name=PM Agent",
+          "-c",
+          "user.email=agent@project-manager.invalid",
+          "commit",
+          "-q",
+          "-m",
+          title,
+        ],
+        dir,
+      );
+    }
+    const files: ChangedFile[] = parseNameStatus(
+      await run("git", ["diff", "--name-status", `${remote}/${base}...HEAD`], dir),
+    );
+    if (!files.length) return { status: "failed", error: "agent made no changes", usage, branch };
+    step("changes committed", { files: files.length });
+
+    // 4. Protected paths.
+    const violations = protectedViolations(files, issue.labels);
+    if (violations.length) {
+      ctx.emit({ type: "validation", message: "protected paths modified", data: { violations } });
+      return {
+        status: "failed",
+        error: `protected paths modified without the allow-protected label: ${violations.join(", ")}`,
+        usage,
+        branch,
+      };
+    }
+
+    // 5. Validation ladder, executed by the runner (never trusted to the agent).
+    for (const { cmd, args } of deps.validate ?? DEFAULT_VALIDATION) {
+      const label = `${cmd} ${args.join(" ")}`;
+      step(`validating: ${label}`);
+      const r = await exec(cmd, args, {
+        cwd: dir,
+        env: sanitizedEnv({ CI: "true" }),
+        signal: ctx.signal,
+        timeoutMs: deps.validateTimeoutMs ?? 20 * 60_000,
+      });
+      ctx.emit({
+        type: "validation",
+        message: `${label} → exit ${r.code}`,
+        data: { ok: r.code === 0, tail: r.tail.slice(-8000) },
+      });
+      if (r.code !== 0) {
+        return { status: "failed", error: `validation failed: ${label} (exit ${r.code})`, usage, branch };
+      }
+    }
+
+    // 6. Push + PR.
+    step("pushing branch");
+    await run("git", ["push", "-u", remote, branch], dir, ctx.signal);
+    const body = [
+      `Implements **${issue.ref}**: ${issue.title}`,
+      agent.summary,
+      issue.acceptanceCriteria ? `### Acceptance criteria\n${issue.acceptanceCriteria}` : "",
+      `### Runner\n- run \`${runRow.id}\` (attempt ${runRow.attempt}) on \`${config.name}\`\n- validation: ${(deps.validate ?? DEFAULT_VALIDATION).map((v) => `\`${v.cmd} ${v.args.join(" ")}\``).join(", ")} ✅\n- files changed: ${files.length}`,
+      "🤖 Opened by the Project Manager runner",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    const prUrl = await (deps.openPr ?? ghCreatePr)({ dir, branch, base, title, body });
+    step("pull request opened", { prUrl });
+    return { status: "succeeded", summary: agent.summary, prUrl, branch, usage };
+  } finally {
+    // 7. Always clean up the worktree (the pushed branch lives on in the remote / PR).
+    await exec("git", ["worktree", "remove", "--force", dir], { cwd: repo }).catch(() => {});
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    await exec("git", ["branch", "-D", branch], { cwd: repo }).catch(() => {});
+    await exec("git", ["worktree", "prune"], { cwd: repo }).catch(() => {});
+  }
+}
