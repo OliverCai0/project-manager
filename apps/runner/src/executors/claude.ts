@@ -9,11 +9,11 @@ import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Issue } from "@pm/sdk";
 import type { Executor, RunContext } from "../types";
-import { exec, sanitizedEnv } from "../workspace/exec";
+import { exec } from "../workspace/exec";
 import { type AgentStepResult, type PipelineDeps, runPipeline } from "../workspace/pipeline";
+import { CLAUDE_BIN, claudeEnv } from "./claude-cli";
 import { isAuthError, parseFinalMessage, parseStreamLine, type StreamState } from "./claude-stream";
-
-const CLAUDE_BIN = () => process.env.PM_CLAUDE_BIN ?? "claude";
+import { claudeReviewStep } from "./reviewer";
 
 /** Tools the agent may use. Anything not listed is denied in headless mode. */
 export const ALLOWED_TOOLS = [
@@ -111,13 +111,6 @@ export async function preflight(): Promise<string | null> {
   }
 }
 
-/** Child env: secrets stripped (incl. ANTHROPIC_* so only the subscription login can be used). */
-export function claudeEnv(extra: Record<string, string> = {}): Record<string, string> {
-  const env = sanitizedEnv(extra);
-  for (const k of Object.keys(env)) if (k.startsWith("ANTHROPIC_")) delete env[k];
-  return env;
-}
-
 export async function claudeAgentStep(ctx: RunContext, dir: string): Promise<AgentStepResult> {
   const comments = await ctx.api.listComments(ctx.issue.ref).catch(() => []);
 
@@ -202,7 +195,8 @@ export async function claudeAgentStep(ctx: RunContext, dir: string): Promise<Age
 
 /** Build the executor; overrides exist for tests (fake PR opener, quick validation). */
 export function createClaudeExecutor(overrides: Partial<PipelineDeps> = {}): Executor {
-  const executor: Executor = (ctx) => runPipeline(ctx, { agent: claudeAgentStep, ...overrides });
+  const executor: Executor = (ctx) =>
+    runPipeline(ctx, { agent: claudeAgentStep, review: claudeReviewStep, ...overrides });
   executor.preflight = preflight;
   return executor;
 }

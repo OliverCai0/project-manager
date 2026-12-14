@@ -12,6 +12,9 @@ if (args[0] === "auth" && args[1] === "status") {
   process.exit(0);
 }
 
+// The worker run always passes --permission-mode; the read-only reviewer run never does.
+const isReview = !args.includes("--permission-mode");
+
 const mcpIdx = args.indexOf("--mcp-config");
 let mcp = null;
 if (mcpIdx >= 0) {
@@ -21,7 +24,7 @@ if (mcpIdx >= 0) {
 }
 if (report) {
   writeFileSync(
-    report,
+    isReview ? `${report}.review` : report,
     JSON.stringify({
       args,
       cwd: process.cwd(),
@@ -65,6 +68,42 @@ if (mode === "error") {
     usage: { input_tokens: 5, output_tokens: 1 },
   });
   process.exit(1);
+}
+
+if (isReview) {
+  // Reviewer behaviour, controlled by FAKE_CLAUDE_REVIEW_MODE: approve (default) | request | error.
+  const rmode = process.env.FAKE_CLAUDE_REVIEW_MODE ?? "approve";
+  out({
+    type: "assistant",
+    message: {
+      content: [{ type: "tool_use", name: "Bash", input: { command: "git diff origin/main...HEAD" } }],
+    },
+  });
+  if (rmode === "error") {
+    out({
+      type: "result",
+      subtype: "error_max_turns",
+      is_error: true,
+      result: "review ran out of turns",
+      num_turns: 30,
+      usage: {},
+    });
+    process.exit(1);
+  }
+  const text =
+    rmode === "request"
+      ? "Reviewed the diff.\nVERDICT: REQUEST_CHANGES\nCRITERIA:\n- [fail] file exists: feature.txt was added but no test proves it\nFEEDBACK: Add a test that asserts feature.txt exists."
+      : "Reviewed the diff.\nVERDICT: APPROVE\nCRITERIA:\n- [pass] file exists: feature.txt added in this diff";
+  out({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    result: text,
+    num_turns: 3,
+    duration_ms: 456,
+    usage: { input_tokens: 20, output_tokens: 10 },
+  });
+  process.exit(0);
 }
 
 out({

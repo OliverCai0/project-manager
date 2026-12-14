@@ -23,6 +23,8 @@ export interface RunnerConfig {
   heartbeatIntervalMs: number;
   /** Executor to use: "noop" (smoke test) or "claude" (PM-15). */
   executor: string;
+  /** Auto-merge reviewer-approved PRs (PM-26). Off by default; approval is still required. */
+  autoMerge: boolean;
   version: string;
 }
 
@@ -40,7 +42,7 @@ function readSecretFile(path: string): string {
  * Config comes from env vars (set them in the launchd plist or your shell):
  *   PM_API_URL, PM_RUNNER_TOKEN or PM_RUNNER_TOKEN_FILE (default ~/.config/project-manager/runner.token),
  *   PM_RUNNER_NAME, PM_APP_KEYS (comma list), PM_REPOS ("PM=/path/to/repo,OTHER=/path"),
- *   PM_WORK_ROOT, PM_MAX_CONCURRENT, PM_POLL_INTERVAL_MS, PM_AGENT, PM_EXECUTOR
+ *   PM_WORK_ROOT, PM_MAX_CONCURRENT, PM_POLL_INTERVAL_MS, PM_AGENT, PM_EXECUTOR, PM_AUTO_MERGE
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   const tokenFile = env.PM_RUNNER_TOKEN_FILE ?? join(CONFIG_DIR, "runner.token");
@@ -75,6 +77,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     pollIntervalMs: Math.max(1000, Number(env.PM_POLL_INTERVAL_MS ?? 30_000) || 30_000),
     heartbeatIntervalMs: 30_000,
     executor: env.PM_EXECUTOR ?? "noop",
+    autoMerge: env.PM_AUTO_MERGE === "true",
     version: "0.1.0",
   };
   return cfg;
