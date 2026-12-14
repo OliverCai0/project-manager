@@ -14,8 +14,11 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import type { ReactNode } from "react";
+import { addCommentAction, setIssueStateAction } from "@/app/actions/issues";
 import { getOwnerLogin } from "@/auth";
+import { CommentForm } from "@/components/comment-form";
 import { Markdown } from "@/components/markdown";
+import { StateSelect } from "@/components/state-select";
 import { formatTime, PRIORITY_LABEL, parseActor, RISK_STYLE, STATE_STYLE, stateLabel } from "@/lib/ui";
 
 export const dynamic = "force-dynamic";
@@ -71,7 +74,15 @@ export default async function IssuePage({ params }: Params) {
         <div className="mb-1 font-mono text-sm text-neutral-500" data-testid="issue-ref">
           {issue.ref}
         </div>
-        <h1 className="text-2xl font-semibold text-neutral-100">{issue.title}</h1>
+        <div className="flex items-start justify-between gap-4">
+          <h1 className="text-2xl font-semibold text-neutral-100">{issue.title}</h1>
+          <Link
+            href={`/issues/${issue.ref}/edit`}
+            className="shrink-0 rounded-md border border-neutral-800 px-3 py-1.5 text-sm text-neutral-300 hover:bg-neutral-900"
+          >
+            Edit
+          </Link>
+        </div>
       </header>
 
       <div className="grid gap-10 md:grid-cols-[1fr_260px]">
@@ -135,6 +146,9 @@ export default async function IssuePage({ params }: Params) {
                 </li>
               ))}
             </ol>
+            <div className="mt-4">
+              <CommentForm action={addCommentAction.bind(null, issue.ref)} />
+            </div>
           </Section>
 
           <Section title="Activity">
@@ -154,9 +168,19 @@ export default async function IssuePage({ params }: Params) {
 
         <aside className="space-y-4 text-sm" data-testid="issue-meta">
           <Field label="State">
-            <span className={`rounded px-2 py-0.5 text-xs ${STATE_STYLE[issue.state]}`}>
-              {stateLabel(issue.state)}
-            </span>
+            <div className="flex items-center gap-2">
+              <span
+                className={`rounded px-2 py-0.5 text-xs ${STATE_STYLE[issue.state]}`}
+                data-testid="issue-state"
+              >
+                {stateLabel(issue.state)}
+              </span>
+              <StateSelect
+                key={issue.state}
+                state={issue.state}
+                action={setIssueStateAction.bind(null, issue.ref)}
+              />
+            </div>
           </Field>
           <Field label="Priority">{PRIORITY_LABEL[issue.priority]}</Field>
           <Field label="Risk">

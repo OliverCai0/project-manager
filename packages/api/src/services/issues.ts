@@ -8,7 +8,7 @@ import {
   type UpdateIssueInput,
 } from "@pm/shared";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
-import { badRequest, conflict, notFound } from "../errors";
+import { ApiError, badRequest, conflict, notFound } from "../errors";
 import { recordActivity } from "./activity";
 import { getAppByKey } from "./apps";
 
@@ -97,7 +97,12 @@ export async function listReadyIssues(
 async function resolveParentId(db: Db, appId: string, parentRef: string | null | undefined, selfId?: string) {
   if (parentRef === undefined) return undefined;
   if (parentRef === null) return null;
-  const parent = await resolveIssue(db, parentRef);
+  const parent = await resolveIssue(db, parentRef).catch((err) => {
+    if (err instanceof ApiError && (err.status === 404 || err.status === 400)) {
+      throw badRequest(`Parent issue ${parentRef} not found`);
+    }
+    throw err;
+  });
   if (parent.appId !== appId) throw badRequest("Parent issue must belong to the same app");
   if (parent.id === selfId) throw badRequest("An issue cannot be its own parent");
   return parent.id;
