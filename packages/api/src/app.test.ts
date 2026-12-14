@@ -128,6 +128,57 @@ describe("apps and issues", () => {
   });
 });
 
+describe("issue counts by state", () => {
+  const zeroCounts = {
+    backlog: 0,
+    todo: 0,
+    in_progress: 0,
+    in_review: 0,
+    blocked: 0,
+    done: 0,
+    cancelled: 0,
+  };
+
+  it("returns 404 for unknown apps", async () => {
+    expect((await call("GET", "/apps/NOPE")).status).toBe(404);
+  });
+
+  it("returns all states as 0 for an app without issues", async () => {
+    expect((await call("POST", "/apps", { key: "CNT", name: "Counts" })).status).toBe(201);
+    const res = await call("GET", "/apps/CNT");
+    expect(res.status).toBe(200);
+    expect(res.body.issueCounts).toEqual(zeroCounts);
+  });
+
+  it("counts issues per state and tracks moves", async () => {
+    await call("POST", "/apps/CNT/issues", { title: "t1", state: "todo" });
+    await call("POST", "/apps/CNT/issues", { title: "t2", state: "todo" });
+    await call("POST", "/apps/CNT/issues", { title: "wip", state: "in_progress" });
+    await call("POST", "/apps/CNT/issues", { title: "default backlog" });
+    await call("POST", "/apps/CNT/issues", { title: "shipped", state: "done" });
+
+    const before = await call("GET", "/apps/CNT");
+    expect(before.body.issueCounts).toEqual({
+      ...zeroCounts,
+      backlog: 1,
+      todo: 2,
+      in_progress: 1,
+      done: 1,
+    });
+
+    expect((await call("PATCH", "/issues/CNT-1", { state: "blocked" })).status).toBe(200);
+    const after = await call("GET", "/apps/CNT");
+    expect(after.body.issueCounts).toEqual({
+      ...zeroCounts,
+      backlog: 1,
+      todo: 1,
+      blocked: 1,
+      in_progress: 1,
+      done: 1,
+    });
+  });
+});
+
 describe("comments", () => {
   it("adds and lists comments", async () => {
     const c = await call("POST", "/issues/PM-2/comments", { body: "Looks good" });

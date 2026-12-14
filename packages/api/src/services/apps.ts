@@ -1,6 +1,6 @@
-import { type App, apps, type Db } from "@pm/db";
-import type { CreateAppInput, UpdateAppInput } from "@pm/shared";
-import { asc, eq } from "drizzle-orm";
+import { type App, apps, type Db, issues } from "@pm/db";
+import { type CreateAppInput, ISSUE_STATES, type IssueState, type UpdateAppInput } from "@pm/shared";
+import { asc, count, eq } from "drizzle-orm";
 import { conflict, notFound } from "../errors";
 import { recordActivity } from "./activity";
 
@@ -12,6 +12,17 @@ export async function getAppByKey(db: Db, key: string): Promise<App> {
   const [app] = await db.select().from(apps).where(eq(apps.key, key)).limit(1);
   if (!app) throw notFound(`App ${key}`);
   return app;
+}
+
+export async function countIssuesByState(db: Db, appId: string): Promise<Record<IssueState, number>> {
+  const rows = await db
+    .select({ state: issues.state, count: count() })
+    .from(issues)
+    .where(eq(issues.appId, appId))
+    .groupBy(issues.state);
+  const counts = Object.fromEntries(ISSUE_STATES.map((s) => [s, 0])) as Record<IssueState, number>;
+  for (const row of rows) counts[row.state] = row.count;
+  return counts;
 }
 
 export async function createApp(db: Db, actor: string, input: CreateAppInput): Promise<App> {
