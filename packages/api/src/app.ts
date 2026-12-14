@@ -1,10 +1,17 @@
 import { apiTokens, type Db, hashToken } from "@pm/db";
 import {
   AddDependencyInput,
+  AppendRunEventsInput,
+  ClaimRunInput,
   CreateAppInput,
   CreateCommentInput,
   CreateIssueInput,
+  FinishRunInput,
   ListIssuesQuery,
+  RunHeartbeatInput,
+  RunnerHeartbeatInput,
+  RunStatus,
+  SetPauseInput,
   type TokenScope,
   UpdateAppInput,
   UpdateIssueInput,
@@ -29,6 +36,19 @@ import {
   resolveIssue,
   updateIssue,
 } from "./services/issues";
+import {
+  appendRunEvents,
+  claimRun,
+  finishRun,
+  getPauseState,
+  getRun,
+  heartbeatRun,
+  listRunEvents,
+  listRunners,
+  listRuns,
+  runnerHeartbeat,
+  setPauseState,
+} from "./services/runs";
 import { API_VERSION } from "./version";
 
 export { API_VERSION } from "./version";
@@ -112,6 +132,7 @@ export function createApi(opts: CreateApiOptions) {
 
   const read = requireScope("read");
   const write = requireScope("write");
+  const admin = requireScope("admin");
 
   app.use("*", async (c, next) => {
     if (c.req.path.endsWith("/health")) return next();
@@ -200,6 +221,57 @@ export function createApi(opts: CreateApiOptions) {
   app.get("/issues/:ref/activity", read, async (c) => {
     const issue = await resolveIssue(opts.getDb(), c.req.param("ref"));
     return c.json({ activity: await listIssueActivity(opts.getDb(), issue.id) });
+  });
+
+  // ---- runners & runs ----
+  app.get("/runners", read, async (c) => c.json({ runners: await listRunners(opts.getDb()) }));
+
+  app.post("/runners/heartbeat", write, async (c) => {
+    const input = parse(RunnerHeartbeatInput, await jsonBody(c));
+    return c.json(await runnerHeartbeat(opts.getDb(), c.get("principal").id, input));
+  });
+
+  app.get("/settings/pause", read, async (c) => c.json(await getPauseState(opts.getDb())));
+
+  app.put("/settings/pause", admin, async (c) => {
+    const input = parse(SetPauseInput, await jsonBody(c));
+    return c.json(await setPauseState(opts.getDb(), c.get("principal").id, input));
+  });
+
+  app.post("/runs/claim", write, async (c) => {
+    const input = parse(ClaimRunInput, await jsonBody(c));
+    return c.json(await claimRun(opts.getDb(), c.get("principal").id, input));
+  });
+
+  app.get("/runs", read, async (c) => {
+    const status = c.req.query("status");
+    const parsedStatus = status ? parse(RunStatus.array(), status.split(",")) : undefined;
+    const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 50) || 50, 1), 200);
+    return c.json({
+      runs: await listRuns(opts.getDb(), { issueRef: c.req.query("issue"), status: parsedStatus, limit }),
+    });
+  });
+
+  app.get("/runs/:id", read, async (c) => c.json(await getRun(opts.getDb(), c.req.param("id"))));
+
+  app.get("/runs/:id/events", read, async (c) => {
+    const after = Number(c.req.query("after") ?? 0) || 0;
+    return c.json({ events: await listRunEvents(opts.getDb(), c.req.param("id"), after) });
+  });
+
+  app.post("/runs/:id/heartbeat", write, async (c) => {
+    const input = parse(RunHeartbeatInput, await jsonBody(c));
+    return c.json(await heartbeatRun(opts.getDb(), c.get("principal").id, c.req.param("id"), input));
+  });
+
+  app.post("/runs/:id/events", write, async (c) => {
+    const input = parse(AppendRunEventsInput, await jsonBody(c));
+    return c.json(await appendRunEvents(opts.getDb(), c.get("principal").id, c.req.param("id"), input), 201);
+  });
+
+  app.post("/runs/:id/finish", write, async (c) => {
+    const input = parse(FinishRunInput, await jsonBody(c));
+    return c.json(await finishRun(opts.getDb(), c.get("principal").id, c.req.param("id"), input));
   });
 
   // ---- MCP (Streamable HTTP, stateless). Scopes are enforced per tool. ----

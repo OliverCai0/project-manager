@@ -17,3 +17,11 @@ export {
   resolveIssue,
   updateIssue,
 } from "./services/issues";
+export {
+  getPauseState,
+  getRun,
+  listRunEvents,
+  listRunners,
+  listRuns,
+  setPauseState,
+} from "./services/runs";

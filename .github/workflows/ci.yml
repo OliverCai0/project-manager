@@ -61,8 +61,10 @@ jobs:
           fi
       - name: Typecheck
         run: pnpm typecheck
-      - name: Unit + integration tests (PGlite, real migrations)
+      - name: Unit + integration tests (PGlite + real Postgres concurrency)
         run: pnpm test
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/pm_e2e
       - name: Build
         run: pnpm build
       - name: Install Playwright browser
