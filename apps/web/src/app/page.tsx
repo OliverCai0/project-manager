@@ -46,6 +46,12 @@ export default async function Home() {
             <span className="rounded bg-neutral-800 px-1.5 py-0.5 text-xs text-neutral-400">
               trust {app.trustLevel}
             </span>
+            <Link
+              href={`/apps/${app.key}/issues/new`}
+              className="ml-auto rounded-md border border-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-900"
+            >
+              New issue
+            </Link>
           </div>
           <ul className="divide-y divide-neutral-800 rounded-lg border border-neutral-800">
             {(issuesByApp[i] ?? []).map((issue) => (

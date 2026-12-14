@@ -111,6 +111,9 @@ describe("apps and issues", () => {
     expect(child.status).toBe(201);
     expect(child.body.parentId).toBe((await call("GET", "/issues/PM-1")).body.id);
     expect((await call("PATCH", "/issues/PM-1", { parentRef: "PM-1" })).status).toBe(400);
+    const missing = await call("POST", "/apps/PM/issues", { title: "Orphan", parentRef: "PM-999" });
+    expect(missing.status).toBe(400);
+    expect(missing.body.error.message).toBe("Parent issue PM-999 not found");
   });
 
   it("lists sub-issues and reverse dependencies via services", async () => {
