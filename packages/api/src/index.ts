@@ -6,9 +6,11 @@ export { listIssueActivity } from "./services/activity";
 export { getAppByKey, listApps } from "./services/apps";
 export {
   type IssueDto,
+  listBlocking,
   listComments,
   listDependencies,
   listIssues,
   listReadyIssues,
+  listSubIssues,
   resolveIssue,
 } from "./services/issues";

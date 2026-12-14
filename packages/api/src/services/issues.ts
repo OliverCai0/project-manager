@@ -167,6 +167,29 @@ export async function updateIssue(
   });
 }
 
+/** Direct children of an issue (sub-issues), ordered by number. */
+export async function listSubIssues(db: Db, ref: string): Promise<IssueDto[]> {
+  const parent = await resolveIssue(db, ref);
+  const rows = await db
+    .select()
+    .from(issues)
+    .where(eq(issues.parentId, parent.id))
+    .orderBy(asc(issues.number));
+  return rows.map((i) => toDto(i, parent.appKey));
+}
+
+/** Issues that `ref` blocks (reverse of listDependencies). */
+export async function listBlocking(db: Db, ref: string): Promise<IssueDto[]> {
+  const issue = await resolveIssue(db, ref);
+  const rows = await db
+    .select({ issue: issues, appKey: apps.key })
+    .from(issueDependencies)
+    .innerJoin(issues, eq(issues.id, issueDependencies.issueId))
+    .innerJoin(apps, eq(apps.id, issues.appId))
+    .where(eq(issueDependencies.blockedById, issue.id));
+  return rows.map((r) => toDto(r.issue, r.appKey));
+}
+
 // ---------- comments ----------
 
 export async function addComment(db: Db, actor: string, ref: string, input: CreateCommentInput) {
