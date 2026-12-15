@@ -11,6 +11,7 @@ import {
   CreateCommentInput,
   CreateIssueInput,
   IssueState,
+  RiskLevel,
   type TokenScope,
   UpdateIssueInput,
 } from "@pm/shared";
@@ -118,17 +119,45 @@ export function createMcpServer(db: Db, principal: Principal): McpServer {
   server.registerTool(
     "list_issues",
     {
-      description: "List issues in an app, optionally filtered by state(s) and assignee.",
+      description:
+        "List issues in an app, optionally filtered by state(s), priority, risk, label(s) (AND), " +
+        "assignee, parent and free-text `q` (title matches rank first).",
       inputSchema: {
         appKey,
         state: z.array(IssueState).optional(),
+        priority: z.number().int().min(0).max(4).optional(),
+        risk: RiskLevel.optional(),
+        label: z.array(z.string()).optional().describe("Issue must carry every given label"),
         assignee: z.string().optional(),
+        parent: ref.optional().describe("Only direct sub-issues of this parent"),
+        q: z.string().optional().describe("Full-text search over title, description and acceptance criteria"),
         limit: z.number().int().min(1).max(200).optional(),
       },
       annotations: readOnly,
     },
-    run("read", async (a: { appKey: string; state?: IssueState[]; assignee?: string; limit?: number }) =>
-      listIssues(db, a.appKey, { state: a.state, assignee: a.assignee, limit: a.limit ?? 50 }),
+    run(
+      "read",
+      async (a: {
+        appKey: string;
+        state?: IssueState[];
+        priority?: number;
+        risk?: RiskLevel;
+        label?: string[];
+        assignee?: string;
+        parent?: string;
+        q?: string;
+        limit?: number;
+      }) =>
+        listIssues(db, a.appKey, {
+          state: a.state,
+          priority: a.priority,
+          risk: a.risk,
+          label: a.label,
+          assignee: a.assignee,
+          parent: a.parent,
+          q: a.q,
+          limit: a.limit ?? 50,
+        }),
     ),
   );
 

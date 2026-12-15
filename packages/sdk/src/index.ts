@@ -164,10 +164,30 @@ export class PmClient {
   }
 
   // issues
-  async listIssues(appKey: string, q: { state?: IssueState[]; assignee?: string; limit?: number } = {}) {
+  async listIssues(
+    appKey: string,
+    q: {
+      state?: IssueState[];
+      priority?: number;
+      risk?: RiskLevel;
+      /** AND semantics: an issue must carry every given label. */
+      label?: string[];
+      assignee?: string;
+      /** Parent issue ref; lists its direct sub-issues. */
+      parent?: string;
+      /** Full-text search over title/description/acceptance criteria; title matches rank first. */
+      q?: string;
+      limit?: number;
+    } = {},
+  ) {
     const params = new URLSearchParams();
     if (q.state?.length) params.set("state", q.state.join(","));
+    if (q.priority !== undefined) params.set("priority", String(q.priority));
+    if (q.risk) params.set("risk", q.risk);
+    for (const label of q.label ?? []) params.append("label", label);
     if (q.assignee) params.set("assignee", q.assignee);
+    if (q.parent) params.set("parent", q.parent);
+    if (q.q) params.set("q", q.q);
     if (q.limit) params.set("limit", String(q.limit));
     const qs = params.size ? `?${params}` : "";
     return (await this.req<{ issues: Issue[] }>("GET", `/apps/${encodeURIComponent(appKey)}/issues${qs}`))

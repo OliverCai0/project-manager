@@ -50,13 +50,45 @@ export async function listIssues(db: Db, appKey: string, q: ListIssuesQuery): Pr
   const app = await getAppByKey(db, appKey);
   const where = [eq(issues.appId, app.id)];
   if (q.state?.length) where.push(inArray(issues.state, q.state));
+  if (q.priority !== undefined) where.push(eq(issues.priority, q.priority));
+  if (q.risk) where.push(eq(issues.riskLevel, q.risk));
+  // AND semantics: the issue must carry every requested label
+  for (const label of q.label ?? []) where.push(sql`${issues.labels} @> array[${label}]::text[]`);
   if (q.assignee) where.push(eq(issues.assignee, q.assignee));
+  if (q.parent) {
+    const parentRef = q.parent;
+    const parent = await resolveIssue(db, parentRef).catch((err) => {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 400)) {
+        throw badRequest(`Parent issue ${parentRef} not found`);
+      }
+      throw err;
+    });
+    where.push(eq(issues.parentId, parent.id));
+  }
+
+  // priority 0 = "none" sorts last; then urgent(1) → low(4); then newest first
+  const defaultOrder = [
+    sql`case when ${issues.priority} = 0 then 5 else ${issues.priority} end`,
+    desc(issues.number),
+  ];
+  let order = defaultOrder;
+  if (q.q) {
+    const tsQuery = sql`plainto_tsquery('english', ${q.q})`;
+    const document = sql`to_tsvector('english', ${issues.title} || ' ' || coalesce(${issues.description}, '') || ' ' || coalesce(${issues.acceptanceCriteria}, ''))`;
+    where.push(sql`${document} @@ ${tsQuery}`);
+    // title matches first, then lexeme rank, then the default ordering
+    order = [
+      sql`(to_tsvector('english', ${issues.title}) @@ ${tsQuery}) desc`,
+      sql`ts_rank(${document}, ${tsQuery}) desc`,
+      ...defaultOrder,
+    ];
+  }
+
   const rows = await db
     .select()
     .from(issues)
     .where(and(...where))
-    // priority 0 = "none" sorts last; then urgent(1) → low(4); then newest first
-    .orderBy(sql`case when ${issues.priority} = 0 then 5 else ${issues.priority} end`, desc(issues.number))
+    .orderBy(...order)
     .limit(q.limit);
   return rows.map((i) => toDto(i, app.key));
 }

@@ -32,4 +32,55 @@ describe("PmClient against the real API (in-process)", () => {
     await expect(client.getIssue("SDK-42")).rejects.toBeInstanceOf(PmApiError);
     await close();
   });
+
+  it("passes the full filter set through to the API", async () => {
+    const { db, close } = await createTestDb();
+    const api = createApi({ getDb: () => db });
+    const t = generateToken();
+    await db.insert(apiTokens).values({
+      name: "sdk-filter",
+      principal: "agent:sdk",
+      tokenHash: t.hash,
+      prefix: t.prefix,
+      scopes: ["admin"],
+    });
+    const requested: string[] = [];
+    const client = new PmClient({
+      baseUrl: "http://test.local",
+      token: t.token,
+      fetch: async (input, init) => {
+        requested.push(input as string);
+        return api.request(input as string, init);
+      },
+    });
+
+    await client.createApp({ key: "SDKF", name: "SDK filter test" });
+    const parent = await client.createIssue("SDKF", { title: "Search parent", state: "todo" });
+    await client.createIssue("SDKF", {
+      title: "Search child",
+      state: "todo",
+      priority: 2,
+      riskLevel: "medium",
+      labels: ["ui", "search"],
+      assignee: "agent:sdk",
+      parentRef: parent.ref,
+    });
+
+    const found = await client.listIssues("SDKF", {
+      state: ["todo"],
+      priority: 2,
+      risk: "medium",
+      label: ["ui", "search"],
+      assignee: "agent:sdk",
+      parent: parent.ref,
+      q: "search child",
+      limit: 10,
+    });
+    expect(found.map((i) => i.ref)).toEqual(["SDKF-2"]);
+    expect(requested.at(-1)).toContain(
+      "?state=todo&priority=2&risk=medium&label=ui&label=search" +
+        "&assignee=agent%3Asdk&parent=SDKF-1&q=search+child&limit=10",
+    );
+    await close();
+  });
 });
