@@ -110,6 +110,7 @@ describe("claude executor (fake claude binary + real git)", () => {
     process.env.ANTHROPIC_API_KEY = "sk-should-never-be-used";
     process.env.PM_RUNNER_TOKEN = "runner-secret";
     prs.length = 0;
+    prComments.length = 0;
   });
 
   afterEach(() => {
@@ -117,6 +118,7 @@ describe("claude executor (fake claude binary + real git)", () => {
       "PM_CLAUDE_BIN",
       "FAKE_CLAUDE_REPORT",
       "FAKE_CLAUDE_MODE",
+      "FAKE_CLAUDE_REVIEW_MODE",
       "ANTHROPIC_API_KEY",
       "PM_RUNNER_TOKEN",
     ])
@@ -125,6 +127,7 @@ describe("claude executor (fake claude binary + real git)", () => {
 
   function ctx(labels: string[] = []) {
     const events: { type: string; message: string }[] = [];
+    const issueComments: string[] = [];
     const config = {
       name: "mac",
       apiUrl: "https://pm.example",
@@ -142,15 +145,19 @@ describe("claude executor (fake claude binary + real git)", () => {
         acceptanceCriteria: "- file exists",
       } as unknown as Issue,
       config,
-      api: { listComments: async () => [] } as unknown as RunnerApi,
+      api: {
+        listComments: async () => [],
+        addComment: async (_ref: string, input: { body: string }) => issueComments.push(input.body),
+      } as unknown as RunnerApi,
       signal: new AbortController().signal,
       emit: (e) => events.push(e),
       setBranch: () => {},
       log: quiet,
     };
-    return { c, events };
+    return { c, events, issueComments };
   }
 
+  const prComments: string[] = [];
   const executor = () =>
     createClaudeExecutor({
       validate: [{ cmd: "node", args: ["-e", "process.exit(0)"] }],
@@ -158,13 +165,17 @@ describe("claude executor (fake claude binary + real git)", () => {
         prs.push(o);
         return "https://github.com/o/r/pull/7";
       },
+      postPrComment: async (o) => {
+        prComments.push(o.body);
+      },
     });
 
   it("runs the agent, validates, opens a PR with the agent's title/summary and usage", async () => {
-    const { c, events } = ctx();
+    const { c, events, issueComments } = ctx();
     const result = await executor()(c);
     expect(result).toMatchObject({ status: "succeeded", prUrl: "https://github.com/o/r/pull/7" });
-    expect(result.usage).toMatchObject({ inputTokens: 100, outputTokens: 50, model: "claude-test" });
+    // usage = worker (100/50) + reviewer (20/10)
+    expect(result.usage).toMatchObject({ inputTokens: 120, outputTokens: 60, model: "claude-test" });
     expect(prs[0]?.title).toBe("feat(core): add feature file (T1-7)");
     expect(prs[0]?.body).toContain("Added feature.txt");
     expect(events.map((e) => e.type)).toEqual(expect.arrayContaining(["message", "tool", "validation"]));
@@ -184,6 +195,28 @@ describe("claude executor (fake claude binary + real git)", () => {
     const files = await run("git", ["ls-tree", "-r", "--name-only", result.branch as string], origin);
     expect(files).toContain("feature.txt");
     expect(files).not.toContain(".mcp");
+
+    // the reviewer ran read-only (no edit permissions, no MCP config) and approved on the PR + issue
+    const rv = JSON.parse(readFileSync(`${report}.review`, "utf8"));
+    expect(rv.args).not.toContain("--permission-mode");
+    expect(rv.args).not.toContain("--mcp-config");
+    expect(rv.sawAnthropicKey).toBe(false);
+    expect(prComments[0]).toContain("APPROVED");
+    expect(prComments[0]).toContain("✅");
+    expect(issueComments[0]).toBe(prComments[0]);
+  });
+
+  it("reviewer 'request changes' fails the run with the feedback, after the PR is opened", async () => {
+    process.env.FAKE_CLAUDE_REVIEW_MODE = "request";
+    const { c, issueComments } = ctx();
+    const result = await executor()(c);
+    expect(result.status).toBe("failed");
+    expect(result.error).toContain("reviewer requested changes");
+    expect(result.error).toContain("Add a test");
+    expect(result.prUrl).toBe("https://github.com/o/r/pull/7");
+    expect(issueComments[0]).toContain("CHANGES REQUESTED");
+    expect(issueComments[0]).toContain("❌ file exists");
+    expect(prComments[0]).toBe(issueComments[0]);
   });
 
   it("refuses a metered API key source", async () => {

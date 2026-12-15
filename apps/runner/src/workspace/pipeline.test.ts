@@ -10,7 +10,9 @@ import { exec, run, sanitizedEnv } from "./exec";
 import {
   type AgentStepResult,
   branchName,
+  mergeUsage,
   type PipelineDeps,
+  type ReviewResult,
   removeTurboCaches,
   runPipeline,
 } from "./pipeline";
@@ -43,12 +45,17 @@ beforeEach(async () => {
 
 type Emitted = { type: string; message: string; data?: Record<string, unknown> };
 
-function ctx(labels: string[] = []): RunContext & { events: Emitted[] } {
+function ctx(
+  labels: string[] = [],
+  runId = "abcdef1234567890",
+): RunContext & { events: Emitted[]; comments: string[] } {
   const events: Emitted[] = [];
+  const comments: string[] = [];
   const config = { name: "t", repos: { T1: clone }, workRoot } as unknown as RunnerConfig;
   return {
     events,
-    run: { id: "abcdef1234567890", attempt: 1 } as unknown as Run,
+    comments,
+    run: { id: runId, attempt: 2 } as unknown as Run,
     issue: {
       ref: "T1-7",
       appKey: "T1",
@@ -57,7 +64,9 @@ function ctx(labels: string[] = []): RunContext & { events: Emitted[] } {
       acceptanceCriteria: "- works",
     } as unknown as Issue,
     config,
-    api: {} as never,
+    api: {
+      addComment: async (_ref: string, input: { body: string }) => comments.push(input.body),
+    } as never,
     signal: new AbortController().signal,
     emit: (e) => events.push(e),
     setBranch: () => {},
@@ -262,5 +271,129 @@ describe("pipeline", () => {
     } finally {
       delete process.env.PM_RUNNER_TOKEN;
     }
+  });
+});
+
+describe("review gate (PM-26)", () => {
+  const approve: ReviewResult = {
+    verdict: "approve",
+    criteria: [{ verdict: "pass", text: "works: proven by feature.test.ts" }],
+    usage: { inputTokens: 7, outputTokens: 3 },
+  };
+  const requestChanges: ReviewResult = {
+    verdict: "request_changes",
+    criteria: [
+      { verdict: "pass", text: "compiles: build ok" },
+      { verdict: "fail", text: "works: no test proves it" },
+    ],
+    feedback: "Add feature.test.ts asserting the behaviour.",
+  };
+
+  function reviewDeps(review: PipelineDeps["review"], over: Partial<PipelineDeps> = {}) {
+    const prComments: string[] = [];
+    const merged: string[] = [];
+    const d = deps({
+      review,
+      autoMerge: true,
+      postPrComment: async (o) => {
+        prComments.push(o.body);
+      },
+      mergePr: async (o) => {
+        merged.push(o.prUrl);
+      },
+      ...over,
+    });
+    return { d, prComments, merged };
+  }
+
+  it("posts the per-criterion verdict as a PR comment and an issue comment, and auto-merges on approval", async () => {
+    const c = ctx();
+    const { d, prComments, merged } = reviewDeps(async () => approve);
+    const result = await runPipeline(c, d);
+    expect(result.status).toBe("succeeded");
+    // same review body on the PR and the issue, with one verdict line per criterion
+    expect(prComments).toHaveLength(1);
+    expect(c.comments).toEqual(prComments);
+    expect(prComments[0]).toContain("APPROVED");
+    expect(prComments[0]).toContain("✅ works: proven by feature.test.ts");
+    expect(prComments[0]).toContain("T1-7 (attempt 2)");
+    expect(prComments[0]).toContain("https://github.com/o/r/pull/42");
+    // approved + autoMerge → merged; reviewer usage is folded into the run's usage
+    expect(merged).toEqual(["https://github.com/o/r/pull/42"]);
+    expect(result.usage).toMatchObject({ inputTokens: 7, outputTokens: 3 });
+  });
+
+  it("request changes fails the run with the feedback and never merges", async () => {
+    const c = ctx();
+    const { d, prComments, merged } = reviewDeps(async () => requestChanges);
+    const result = await runPipeline(c, d);
+    // a failed run makes the API requeue the issue to todo and bump attemptCount
+    expect(result.status).toBe("failed");
+    expect(result.error).toContain("reviewer requested changes");
+    expect(result.error).toContain("Add feature.test.ts");
+    expect(result.prUrl).toBe("https://github.com/o/r/pull/42");
+    expect(merged).toHaveLength(0);
+    expect(prComments[0]).toContain("CHANGES REQUESTED");
+    expect(prComments[0]).toContain("✅ compiles: build ok");
+    expect(prComments[0]).toContain("❌ works: no test proves it");
+    expect(prComments[0]).toContain("Add feature.test.ts asserting the behaviour.");
+    expect(c.comments).toEqual(prComments);
+  });
+
+  it("auto-merge requires reviewer approval: no reviewer or a failed review never merges", async () => {
+    // no reviewer configured → no merge even with autoMerge on
+    const bare = reviewDeps(undefined);
+    expect((await runPipeline(ctx([], "1111111111111111"), bare.d)).status).toBe("succeeded");
+    expect(bare.merged).toHaveLength(0);
+
+    // review errored → stays in review for a human, no merge, verdict posted
+    const errored = reviewDeps(async () => ({
+      verdict: "error" as const,
+      criteria: [],
+      error: "claude crashed",
+    }));
+    const c = ctx([], "2222222222222222");
+    expect((await runPipeline(c, errored.d)).status).toBe("succeeded");
+    expect(errored.merged).toHaveLength(0);
+    expect(c.comments[0]).toContain("REVIEW FAILED");
+    expect(c.comments[0]).toContain("claude crashed");
+
+    // review step throwing is contained the same way
+    const throwing = reviewDeps(async () => {
+      throw new Error("boom");
+    });
+    expect((await runPipeline(ctx([], "3333333333333333"), throwing.d)).status).toBe("succeeded");
+    expect(throwing.merged).toHaveLength(0);
+  });
+
+  it("comment-posting failures never block the verdict", async () => {
+    const c = ctx();
+    const { d, merged } = reviewDeps(async () => approve, {
+      postPrComment: async () => {
+        throw new Error("gh is down");
+      },
+    });
+    const result = await runPipeline(c, d);
+    expect(result.status).toBe("succeeded");
+    expect(merged).toHaveLength(1); // approval still merges
+    expect(c.events.some((e) => e.type === "error" && e.message.includes("gh is down"))).toBe(true);
+  });
+});
+
+describe("mergeUsage", () => {
+  it("sums token counts and cost across worker and reviewer", () => {
+    expect(
+      mergeUsage({ inputTokens: 100, costUsd: 0.4, model: "m" }, { inputTokens: 20, outputTokens: 5 }),
+    ).toEqual({
+      inputTokens: 120,
+      outputTokens: 5,
+      cacheReadTokens: undefined,
+      cacheWriteTokens: undefined,
+      costUsd: 0.4,
+      durationMs: undefined,
+      model: "m",
+    });
+    expect(mergeUsage(undefined, { inputTokens: 1 })).toEqual({ inputTokens: 1 });
+    expect(mergeUsage(undefined, undefined)).toBeUndefined();
   });
 });

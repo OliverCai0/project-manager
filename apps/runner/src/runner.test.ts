@@ -24,6 +24,7 @@ const config = (over: Partial<RunnerConfig> = {}): RunnerConfig => ({
   pollIntervalMs: 5,
   heartbeatIntervalMs: 10,
   executor: "test",
+  autoMerge: false,
   version: "0",
   ...over,
 });

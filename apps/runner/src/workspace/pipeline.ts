@@ -3,7 +3,11 @@
  * everything around it is enforced by the runner, not trusted to the agent:
  *
  *   worktree (fresh branch from origin/<base>) → agent → commit → protected-path check
- *   → validation ladder (runner-executed) → push → PR → cleanup (always)
+ *   → validation ladder (runner-executed) → push → PR → review gate (PM-26) → cleanup (always)
+ *
+ * The review gate is a separate read-only reviewer whose verdict is posted on the PR and the
+ * issue. "Request changes" fails the run — the API then requeues the issue to `todo` and
+ * increments its attempt count — and auto-merge only ever happens on an explicit approval.
  */
 import type { Dirent } from "node:fs";
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
@@ -23,6 +27,35 @@ export interface AgentStepResult {
   usage?: RunUsage;
 }
 
+export interface CriterionVerdict {
+  verdict: "pass" | "fail" | "unclear";
+  /** The criterion plus the reviewer's evidence (test names, file refs). */
+  text: string;
+}
+
+export interface ReviewResult {
+  /** "error" = the review could not be completed; treated as NOT approved. */
+  verdict: "approve" | "request_changes" | "error";
+  criteria: CriterionVerdict[];
+  /** Actionable feedback for the next attempt (required when requesting changes). */
+  feedback?: string;
+  error?: string;
+  usage?: RunUsage;
+}
+
+export interface ReviewInput {
+  prUrl: string;
+  branch: string;
+  /** Diff base, e.g. "origin/main" (the PR diff is `git diff <baseRef>...HEAD`). */
+  baseRef: string;
+  files: ChangedFile[];
+  /** The worker agent's claimed summary / test evidence. */
+  agentSummary: string;
+  title: string;
+}
+
+export type ReviewStep = (ctx: RunContext, dir: string, input: ReviewInput) => Promise<ReviewResult>;
+
 export interface PipelineDeps {
   /** Runs the agent inside `dir` (the worktree). */
   agent: (ctx: RunContext, dir: string) => Promise<AgentStepResult>;
@@ -36,6 +69,14 @@ export interface PipelineDeps {
     title: string;
     body: string;
   }) => Promise<string>;
+  /** Reviews the opened PR (PM-26). Without a reviewer there is never an auto-merge. */
+  review?: ReviewStep;
+  /** Posts the review verdict on the PR. Default uses the `gh` CLI. */
+  postPrComment?: (opts: { dir: string; prUrl: string; body: string }) => Promise<void>;
+  /** Merges an approved PR. Default: `gh pr merge --squash --auto` (waits for checks). */
+  mergePr?: (opts: { dir: string; prUrl: string }) => Promise<void>;
+  /** Auto-merge reviewer-approved PRs (falls back to config.autoMerge). */
+  autoMerge?: boolean;
   baseBranch?: string;
   remote?: string;
   validateTimeoutMs?: number;
@@ -105,6 +146,60 @@ async function ghCreatePr(opts: { dir: string; branch: string; base: string; tit
   const url = out.split("\n").find((l) => l.startsWith("https://"));
   if (!url) throw new Error(`gh pr create returned no URL: ${out}`);
   return url;
+}
+
+async function ghPrComment(opts: { dir: string; prUrl: string; body: string }) {
+  await run("gh", ["pr", "comment", opts.prUrl, "--body", opts.body], opts.dir);
+}
+
+async function ghMergePr(opts: { dir: string; prUrl: string }) {
+  await run("gh", ["pr", "merge", opts.prUrl, "--squash", "--auto"], opts.dir);
+}
+
+function addNum(a?: number, b?: number): number | undefined {
+  return a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
+}
+
+/** Combine worker + reviewer usage into the run's total. */
+export function mergeUsage(a?: RunUsage, b?: RunUsage): RunUsage | undefined {
+  if (!a || !b) return a ?? b;
+  return {
+    inputTokens: addNum(a.inputTokens, b.inputTokens),
+    outputTokens: addNum(a.outputTokens, b.outputTokens),
+    cacheReadTokens: addNum(a.cacheReadTokens, b.cacheReadTokens),
+    cacheWriteTokens: addNum(a.cacheWriteTokens, b.cacheWriteTokens),
+    costUsd: addNum(a.costUsd, b.costUsd),
+    durationMs: addNum(a.durationMs, b.durationMs),
+    model: a.model ?? b.model,
+  };
+}
+
+const VERDICT_ICON = { pass: "✅", fail: "❌", unclear: "❓" } as const;
+
+/** One markdown body posted both as a PR comment and an issue comment. */
+export function formatReviewComment(
+  review: ReviewResult,
+  info: { issueRef: string; prUrl: string; attempt: number },
+): string {
+  const head =
+    review.verdict === "approve"
+      ? "**Reviewer verdict: APPROVED ✅**"
+      : review.verdict === "request_changes"
+        ? "**Reviewer verdict: CHANGES REQUESTED ❌** — the issue returns to `todo` for another attempt"
+        : "**Reviewer verdict: REVIEW FAILED ⚠️** — not approved; a human should review";
+  const criteria = review.criteria.length
+    ? review.criteria.map((c) => `- ${VERDICT_ICON[c.verdict]} ${c.text}`).join("\n")
+    : "- (no per-criterion verdicts reported)";
+  return [
+    `${head} — ${info.issueRef} (attempt ${info.attempt})`,
+    `PR: ${info.prUrl}`,
+    `### Acceptance criteria\n${criteria}`,
+    review.feedback ? `### Feedback\n${review.feedback}` : "",
+    review.error ? `### Review error\n${review.error}` : "",
+    "🤖 Automated review by the Project Manager reviewer agent",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<ExecutionResult> {
@@ -213,6 +308,69 @@ export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<
       .join("\n\n");
     const prUrl = await (deps.openPr ?? ghCreatePr)({ dir, branch, base, title, body });
     step("pull request opened", { prUrl });
+
+    // 7. Review gate (PM-26): a separate read-only reviewer checks the PR against the acceptance
+    // criteria. Its verdict is posted on the PR and the issue; approval is required for auto-merge.
+    if (deps.review) {
+      step("reviewing PR against acceptance criteria", { prUrl });
+      let review: ReviewResult;
+      try {
+        review = await deps.review(ctx, dir, {
+          prUrl,
+          branch,
+          baseRef: `${remote}/${base}`,
+          files,
+          agentSummary: agent.summary,
+          title,
+        });
+      } catch (err) {
+        review = {
+          verdict: "error",
+          criteria: [],
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+      usage = mergeUsage(usage, review.usage);
+      ctx.emit({
+        type: "status",
+        message: `review verdict: ${review.verdict}`,
+        data: {
+          criteria: review.criteria.map((c) => `${c.verdict}: ${c.text}`),
+          feedback: review.feedback,
+          error: review.error,
+        },
+      });
+      const comment = formatReviewComment(review, { issueRef: issue.ref, prUrl, attempt: runRow.attempt });
+      const tolerate = async (what: string, fn: () => Promise<unknown>) => {
+        try {
+          await fn();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          ctx.emit({ type: "error", message: `${what} failed: ${msg}` });
+          ctx.log.warn(`${what} failed`, { run: runRow.id, error: msg });
+        }
+      };
+      await tolerate("posting review PR comment", () =>
+        (deps.postPrComment ?? ghPrComment)({ dir, prUrl, body: comment }),
+      );
+      await tolerate("posting review issue comment", () => ctx.api.addComment(issue.ref, { body: comment }));
+      if (review.verdict === "request_changes") {
+        // Failing the run makes the API requeue the issue to `todo` and bump its attempt count;
+        // the feedback is on the issue (comment above) for the next attempt's prompt.
+        return {
+          status: "failed",
+          error: `reviewer requested changes: ${(review.feedback ?? "see review comment").slice(0, 2000)}`,
+          usage,
+          branch,
+          prUrl,
+        };
+      }
+      if (review.verdict === "approve" && (deps.autoMerge ?? config.autoMerge)) {
+        step("reviewer approved; enabling auto-merge", { prUrl });
+        // A merge failure must not fail the (reviewed, approved) run: leave the PR for a human.
+        await tolerate("auto-merge", () => (deps.mergePr ?? ghMergePr)({ dir, prUrl }));
+      }
+    }
     return { status: "succeeded", summary: agent.summary, prUrl, branch, usage };
   } finally {
     // 7. Always clean up the worktree (the pushed branch lives on in the remote / PR).
