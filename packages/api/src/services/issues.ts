@@ -7,7 +7,7 @@ import {
   parseIssueRef,
   type UpdateIssueInput,
 } from "@pm/shared";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, arrayContains, asc, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { ApiError, badRequest, conflict, notFound } from "../errors";
 import { recordActivity } from "./activity";
 import { getAppByKey } from "./apps";
@@ -46,17 +46,39 @@ export async function resolveIssue(db: Db, ref: string): Promise<IssueDto> {
   return toDto(row.issue, row.appKey);
 }
 
+// priority 0 = "none" sorts last; then urgent(1) → low(4)
+const priorityOrder = () => sql`case when ${issues.priority} = 0 then 5 else ${issues.priority} end`;
+
 export async function listIssues(db: Db, appKey: string, q: ListIssuesQuery): Promise<IssueDto[]> {
   const app = await getAppByKey(db, appKey);
-  const where = [eq(issues.appId, app.id)];
+  const where: SQL[] = [eq(issues.appId, app.id)];
   if (q.state?.length) where.push(inArray(issues.state, q.state));
+  if (q.priority !== undefined) where.push(eq(issues.priority, q.priority));
+  if (q.risk) where.push(eq(issues.riskLevel, q.risk));
+  if (q.label?.length) where.push(arrayContains(issues.labels, q.label));
   if (q.assignee) where.push(eq(issues.assignee, q.assignee));
+  if (q.parent) {
+    const parent = await resolveIssue(db, q.parent);
+    where.push(eq(issues.parentId, parent.id));
+  }
+
+  let orderBy: SQL[] = [priorityOrder(), desc(issues.number)];
+  if (q.q) {
+    const query = sql`websearch_to_tsquery('english', ${q.q})`;
+    const titleVec = sql`to_tsvector('english', ${issues.title})`;
+    const doc = sql`(setweight(${titleVec}, 'A') ||
+      setweight(to_tsvector('english', coalesce(${issues.description}, '')), 'B') ||
+      setweight(to_tsvector('english', coalesce(${issues.acceptanceCriteria}, '')), 'C'))`;
+    where.push(sql`${doc} @@ ${query}`);
+    // title matches strictly before description/criteria-only matches, then by relevance
+    orderBy = [sql`(${titleVec} @@ ${query}) desc`, sql`ts_rank(${doc}, ${query}) desc`, desc(issues.number)];
+  }
+
   const rows = await db
     .select()
     .from(issues)
     .where(and(...where))
-    // priority 0 = "none" sorts last; then urgent(1) → low(4); then newest first
-    .orderBy(sql`case when ${issues.priority} = 0 then 5 else ${issues.priority} end`, desc(issues.number))
+    .orderBy(...orderBy)
     .limit(q.limit);
   return rows.map((i) => toDto(i, app.key));
 }
@@ -89,7 +111,7 @@ export async function listReadyIssues(
         )`,
       ),
     )
-    .orderBy(sql`case when ${issues.priority} = 0 then 5 else ${issues.priority} end`, asc(issues.number))
+    .orderBy(priorityOrder(), asc(issues.number))
     .limit(opts.limit ?? 20);
   return rows.map((i) => toDto(i, app.key));
 }

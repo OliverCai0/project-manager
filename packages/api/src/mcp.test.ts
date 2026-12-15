@@ -122,6 +122,45 @@ describe("MCP server", () => {
     await client.close();
   });
 
+  it("list_issues accepts the full filter set", async () => {
+    const client = await connect(tokens.writer as string);
+    await callJson(client, "create_app", { key: "MCPF", name: "MCP filter test" });
+    const parent = await callJson(client, "create_issue", {
+      appKey: "MCPF",
+      title: "Search harness epic",
+      description: "Covers the whole harness",
+      state: "todo",
+      priority: 1,
+      riskLevel: "high",
+      labels: ["search", "backend"],
+      assignee: "agent:writer",
+    });
+    await callJson(client, "create_issue", {
+      appKey: "MCPF",
+      title: "Harness child",
+      description: "Mentions search twice: search search",
+      state: "in_progress",
+      priority: 2,
+      riskLevel: "low",
+      labels: ["search"],
+      parentRef: parent.ref,
+    });
+
+    const byRefs = async (args: Record<string, unknown>) =>
+      (await callJson(client, "list_issues", { appKey: "MCPF", ...args })).map((i: { ref: string }) => i.ref);
+
+    expect(await byRefs({ state: ["todo"] })).toEqual(["MCPF-1"]);
+    expect(await byRefs({ priority: 2 })).toEqual(["MCPF-2"]);
+    expect(await byRefs({ risk: "high" })).toEqual(["MCPF-1"]);
+    expect(await byRefs({ label: ["search", "backend"] })).toEqual(["MCPF-1"]);
+    expect(await byRefs({ assignee: "agent:writer" })).toEqual(["MCPF-1"]);
+    expect(await byRefs({ parent: parent.ref })).toEqual(["MCPF-2"]);
+    // q ranks the title match above the description-only match
+    expect(await byRefs({ q: "search" })).toEqual(["MCPF-1", "MCPF-2"]);
+    expect(await byRefs({ state: ["in_progress"], label: ["search"], q: "harness" })).toEqual(["MCPF-2"]);
+    await client.close();
+  });
+
   it("returns tool errors instead of crashing", async () => {
     const client = await connect(tokens.writer as string);
     const res = await client.callTool({ name: "get_issue", arguments: { ref: "MCP-999" } });

@@ -26,4 +26,27 @@ describe("schemas", () => {
     expect(ListIssuesQuery.parse({ state: "todo,in_progress" }).state).toEqual(["todo", "in_progress"]);
     expect(ListIssuesQuery.safeParse({ state: "nope" }).success).toBe(false);
   });
+  it("parses the issue filters from query-string shapes", () => {
+    const parsed = ListIssuesQuery.parse({
+      state: ["todo", "done,cancelled"],
+      priority: "2",
+      risk: "high",
+      label: ["a", "b, c"],
+      assignee: "agent:x",
+      parent: "PM-1",
+      q: "  search terms  ",
+    });
+    expect(parsed).toMatchObject({
+      state: ["todo", "done", "cancelled"],
+      priority: 2,
+      risk: "high",
+      label: ["a", "b", "c"],
+      assignee: "agent:x",
+      parent: "PM-1",
+      q: "search terms",
+      limit: 50,
+    });
+    expect(ListIssuesQuery.safeParse({ priority: "9" }).success).toBe(false);
+    expect(ListIssuesQuery.safeParse({ risk: "extreme" }).success).toBe(false);
+  });
 });

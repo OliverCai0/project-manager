@@ -171,7 +171,12 @@ export function createApi(opts: CreateApiOptions) {
 
   // ---- issues ----
   app.get("/apps/:key/issues", read, async (c) => {
-    const q = parse(ListIssuesQuery, c.req.query());
+    // state and label are repeatable (?label=a&label=b); the schema also accepts comma-separated values
+    const q = parse(ListIssuesQuery, {
+      ...c.req.query(),
+      state: c.req.queries("state"),
+      label: c.req.queries("label"),
+    });
     return c.json({ issues: await listIssues(opts.getDb(), c.req.param("key"), q) });
   });
 

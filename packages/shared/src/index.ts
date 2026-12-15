@@ -93,13 +93,25 @@ export const UpdateIssueInput = z
   .partial();
 export type UpdateIssueInput = z.infer<typeof UpdateIssueInput>;
 
+/** A repeatable query param: accepts `a`, `a,b` or repeated values; yields a flat trimmed array. */
+const multiValue = z.union([z.string(), z.array(z.string())]).transform((v) =>
+  (Array.isArray(v) ? v : [v])
+    .flatMap((s) => s.split(","))
+    .map((s) => s.trim())
+    .filter(Boolean),
+);
+
 export const ListIssuesQuery = z.object({
-  state: z
-    .string()
-    .optional()
-    .transform((s) => (s ? s.split(",") : undefined))
-    .pipe(z.array(IssueState).optional()),
+  state: multiValue.pipe(z.array(IssueState)).optional(),
+  priority: z.coerce.number().int().min(0).max(4).optional(),
+  risk: RiskLevel.optional(),
+  /** Issues must carry every given label (AND). */
+  label: multiValue.pipe(z.array(z.string().max(50)).max(20)).optional(),
   assignee: z.string().optional(),
+  /** Only direct sub-issues of this issue (ref like "PM-12" or UUID). */
+  parent: z.string().optional(),
+  /** Full-text search over title, description and acceptance criteria. */
+  q: z.string().trim().max(200).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
 });
 export type ListIssuesQuery = z.infer<typeof ListIssuesQuery>;

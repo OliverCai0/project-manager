@@ -3,17 +3,23 @@ import { getDb } from "@pm/db";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getOwnerLogin, signOut } from "@/auth";
-import { PRIORITY_LABEL, STATE_STYLE, stateLabel } from "@/lib/ui";
+import { FilterBar } from "@/components/filter-bar";
+import { IssueList } from "@/components/issue-list";
+import { hasActiveFilters, parseIssueFilters, type SearchParams } from "@/lib/issue-filters";
 
 export const dynamic = "force-dynamic";
 
-export default async function Home() {
+export default async function Home({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const login = await getOwnerLogin();
   if (!login) redirect("/signin");
 
+  const sp = await searchParams;
+  const filters = parseIssueFilters(sp);
+  const filtered = hasActiveFilters(sp);
+
   const db = getDb();
   const apps = await listApps(db);
-  const issuesByApp = await Promise.all(apps.map((a) => listIssues(db, a.key, { limit: 100 })));
+  const issuesByApp = await Promise.all(apps.map((a) => listIssues(db, a.key, filters)));
 
   return (
     <main className="mx-auto max-w-5xl px-6 py-10">
@@ -35,6 +41,8 @@ export default async function Home() {
         </form>
       </header>
 
+      <FilterBar />
+
       {apps.length === 0 ? (
         <p className="text-neutral-400">
           No apps yet. Create one via <code className="text-neutral-200">POST /api/v1/apps</code>.
@@ -44,7 +52,11 @@ export default async function Home() {
       {apps.map((app, i) => (
         <section key={app.id} className="mb-10">
           <div className="mb-3 flex items-baseline gap-3">
-            <h2 className="text-lg font-medium text-neutral-100">{app.name}</h2>
+            <h2 className="text-lg font-medium text-neutral-100">
+              <Link href={`/apps/${app.key}`} className="hover:underline">
+                {app.name}
+              </Link>
+            </h2>
             <span className="font-mono text-xs text-neutral-500">{app.key}</span>
             <span className="rounded bg-neutral-800 px-1.5 py-0.5 text-xs text-neutral-400">
               trust {app.trustLevel}
@@ -56,26 +68,7 @@ export default async function Home() {
               New issue
             </Link>
           </div>
-          <ul className="divide-y divide-neutral-800 rounded-lg border border-neutral-800">
-            {(issuesByApp[i] ?? []).map((issue) => (
-              <li key={issue.id}>
-                <Link
-                  href={`/issues/${issue.ref}`}
-                  className="flex items-center gap-3 px-4 py-2.5 text-sm hover:bg-neutral-900"
-                >
-                  <span className="w-16 shrink-0 font-mono text-xs text-neutral-500">{issue.ref}</span>
-                  <span className="flex-1 truncate text-neutral-200">{issue.title}</span>
-                  <span className="w-16 text-xs text-neutral-500">{PRIORITY_LABEL[issue.priority]}</span>
-                  <span className={`rounded px-2 py-0.5 text-xs ${STATE_STYLE[issue.state]}`}>
-                    {stateLabel(issue.state)}
-                  </span>
-                </Link>
-              </li>
-            ))}
-            {(issuesByApp[i] ?? []).length === 0 ? (
-              <li className="px-4 py-3 text-sm text-neutral-500">No issues.</li>
-            ) : null}
-          </ul>
+          <IssueList issues={issuesByApp[i] ?? []} filtered={filtered} />
         </section>
       ))}
     </main>
