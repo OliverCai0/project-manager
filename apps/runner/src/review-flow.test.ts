@@ -65,6 +65,7 @@ describe("review flow against the real API (in-process)", () => {
       repos: { TT: clone },
       workRoot: join(root, "work"),
       maxConcurrent: 1,
+      minAvailableGb: 0,
       pollIntervalMs: 5,
       heartbeatIntervalMs: 10_000,
       executor: "test",

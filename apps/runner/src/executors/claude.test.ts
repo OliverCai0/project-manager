@@ -57,6 +57,38 @@ describe("stream parsing", () => {
     expect(parseStreamLine("not json", st)[0]).toMatchObject({ type: "log" });
   });
 
+  it("surfaces permission denials as error events", () => {
+    const st: StreamState = {};
+    const ev = parseStreamLine(
+      JSON.stringify({
+        type: "user",
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              is_error: true,
+              content: "Permission to use Bash with command docker ps has been denied.",
+            },
+            { type: "tool_result", is_error: false, content: "ok" },
+          ],
+        },
+      }),
+      st,
+    );
+    expect(ev).toEqual([
+      { type: "error", message: expect.stringContaining("denied: Permission to use Bash") },
+    ]);
+  });
+
+  it("keeps agents off heavy commands and asks for a single final validate (PM-31)", () => {
+    expect(DISALLOWED_TOOLS).toEqual(
+      expect.arrayContaining(["Bash(pnpm test:critical:*)", "Bash(docker:*)", "Bash(npx playwright:*)"]),
+    );
+    const p = buildPrompt({ ref: "PM-1", title: "x" } as Issue, []);
+    expect(p).toContain("ONCE at the end");
+    expect(p).toContain("Never run `pnpm test:critical`");
+  });
+
   it("extracts TITLE and SUMMARY from the final message", () => {
     expect(parseFinalMessage("blah\nTITLE: feat: x (PM-1)\nSUMMARY: did a\nand b")).toEqual({
       title: "feat: x (PM-1)",

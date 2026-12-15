@@ -19,6 +19,8 @@ export interface RunnerConfig {
   /** Root directory for per-run worktrees. */
   workRoot: string;
   maxConcurrent: number;
+  /** Don't claim new work when the OS reports less available memory than this (GB). 0 disables. */
+  minAvailableGb: number;
   pollIntervalMs: number;
   heartbeatIntervalMs: number;
   /** Executor to use: "noop" (smoke test) or "claude" (PM-15). */
@@ -74,6 +76,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     repos,
     workRoot: env.PM_WORK_ROOT ?? join(homedir(), ".pm-runner", "worktrees"),
     maxConcurrent: Math.max(1, Number(env.PM_MAX_CONCURRENT ?? 1) || 1),
+    minAvailableGb: Math.max(0, Number(env.PM_MIN_AVAILABLE_GB ?? 4) || 0),
     pollIntervalMs: Math.max(1000, Number(env.PM_POLL_INTERVAL_MS ?? 30_000) || 30_000),
     heartbeatIntervalMs: 30_000,
     executor: env.PM_EXECUTOR ?? "noop",

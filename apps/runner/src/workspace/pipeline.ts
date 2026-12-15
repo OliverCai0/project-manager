@@ -13,6 +13,7 @@ import type { Dirent } from "node:fs";
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 import type { RunUsage } from "@pm/sdk";
+import { RESOURCE_LIMIT_ENV } from "../resources";
 import type { ExecutionResult, RunContext } from "../types";
 import { exec, run, sanitizedEnv } from "./exec";
 import { type ChangedFile, parseNameStatus, protectedViolations } from "./protected";
@@ -92,7 +93,7 @@ export const DEFAULT_VALIDATION = [
  * TURBO_FORCE makes turbo ignore all cache reads; remote-cache creds (TURBO_*) are stripped
  * by sanitizedEnv.
  */
-export const VALIDATION_ENV = { CI: "true", TURBO_FORCE: "true" } as const;
+export const VALIDATION_ENV = { CI: "true", TURBO_FORCE: "true", ...RESOURCE_LIMIT_ENV } as const;
 
 /**
  * Delete every worktree-local Turborepo cache the agent may have written: any `.turbo`

@@ -63,6 +63,17 @@ export function parseStreamLine(line: string, state: StreamState): RunEventInput
       }
       break;
     }
+    case "user": {
+      // Surface permission denials so the timeline doesn't make denied commands look executed.
+      const content = ((d.message as { content?: unknown[] })?.content ?? []) as Record<string, unknown>[];
+      for (const c of content) {
+        if (c?.type !== "tool_result" || !c.is_error) continue;
+        const text = typeof c.content === "string" ? c.content : JSON.stringify(c.content ?? "");
+        if (/has been denied|permission/i.test(text))
+          events.push({ type: "error", message: `denied: ${clip(text, 300)}` });
+      }
+      break;
+    }
     case "result": {
       const u = (d.usage ?? {}) as Record<string, number>;
       state.result = {

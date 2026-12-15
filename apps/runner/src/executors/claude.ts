@@ -53,6 +53,13 @@ export const ALLOWED_TOOLS = [
 
 /** Explicitly denied even if a broader rule would allow them. The runner pushes and opens PRs. */
 export const DISALLOWED_TOOLS = [
+  // Heavy / out-of-scope for the agent (PM-31): the runner, CI and preview checks run these.
+  "Bash(pnpm test:critical:*)",
+  "Bash(pnpm exec playwright:*)",
+  "Bash(npx playwright:*)",
+  "Bash(pnpm dev:*)",
+  "Bash(pnpm start:*)",
+  "Bash(docker:*)",
   "Bash(git push:*)",
   "Bash(git remote:*)",
   "Bash(git reset --hard:*)",
@@ -85,7 +92,9 @@ export function buildPrompt(issue: Issue, comments: { author: string; body: stri
     "## Rules",
     "- Read AGENTS.md first and follow it exactly. The repository is PUBLIC: never write secrets.",
     "- Implement the change with tests that prove each acceptance criterion.",
-    "- Run `pnpm validate` before finishing and fix every failure. The runner will re-run validation and reject the run if it fails.",
+    "- While iterating, run only targeted checks for the packages you touch, e.g. `pnpm --filter @pm/api test` or `pnpm --filter @pm/web typecheck`.",
+    "- Run the full `pnpm validate` ONCE at the end (not repeatedly) and fix every failure. The runner re-runs validation and rejects the run if it fails.",
+    "- Never run `pnpm test:critical`, Playwright, dev/start servers or docker: they are heavy and run in CI and on the preview deployment instead. Memory on this machine is shared with the owner.",
     "- Commit your work with git (any number of commits). Do NOT push, do NOT open a PR, do NOT change issue state — the runner does that.",
     "- Do not modify protected paths (tests/critical, .github, AGENTS.md, configs, existing migrations) unless the issue explicitly asks for it.",
     `- You may use the \`pm\` MCP tools to read related issues and to comment on ${issue.ref} if you need to record a decision or a question for the owner.`,
