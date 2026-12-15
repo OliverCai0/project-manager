@@ -337,7 +337,8 @@ describe("review gate (PM-26)", () => {
 
   it("never auto-merges medium/high-risk issues, even when approved", async () => {
     for (const riskLevel of ["medium", "high"]) {
-      const c = ctx();
+      // distinct run id per iteration → distinct branch (the bare remote keeps earlier pushes)
+      const c = ctx([], `${riskLevel}-run-0000000000`);
       (c.issue as { riskLevel: string }).riskLevel = riskLevel;
       const { d, merged } = reviewDeps(async () => approve);
       const result = await runPipeline(c, d);
