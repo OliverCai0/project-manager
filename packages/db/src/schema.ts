@@ -2,6 +2,7 @@ import { DOC_KINDS, DOC_STATUSES, ISSUE_STATES, RISK_LEVELS, RUN_STATUSES, TRUST
 import { sql } from "drizzle-orm";
 import {
   bigserial,
+  boolean,
   foreignKey,
   index,
   integer,
@@ -160,6 +161,47 @@ export const runners = pgTable(
   (t) => [uniqueIndex("runners_name_uq").on(t.name)],
 );
 
+/** Named execution profile (PM-38): which model, time limit and tool policy a run uses. */
+export const agentProfiles = pgTable(
+  "agent_profiles",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    /** Passed to `claude --model`: an alias ("haiku", "sonnet", "opus") or a full model id. */
+    model: text("model").notNull(),
+    /** Hard wall-clock limit for the agent step, enforced by the runner. */
+    maxAgentMinutes: integer("max_agent_minutes").notNull().default(60),
+    /** Model for the reviewer step; null = runner default. */
+    reviewerModel: text("reviewer_model"),
+    /** Appended to the runner's built-in disallowed-tools list. */
+    extraDisallowedTools: text("extra_disallowed_tools").array().notNull().default(sql`'{}'::text[]`),
+    active: boolean("active").notNull().default(true),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("agent_profiles_name_uq").on(t.name)],
+);
+
+/** Ordered routing rules (PM-38): first rule whose non-null conditions all match picks the profile. */
+export const agentProfileRules = pgTable(
+  "agent_profile_rules",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** Evaluation order, ascending. */
+    position: integer("position").notNull(),
+    /** Issue must carry this label (null = any). */
+    label: text("label"),
+    /** Issue must have this risk level (null = any). */
+    riskLevel: riskLevel("risk_level"),
+    /** Issue must belong to this app (null = any). */
+    appId: uuid("app_id").references(() => apps.id, { onDelete: "cascade" }),
+    profileId: uuid("profile_id")
+      .notNull()
+      .references(() => agentProfiles.id, { onDelete: "cascade" }),
+    ...timestamps,
+  },
+  (t) => [index("agent_profile_rules_position_idx").on(t.position)],
+);
+
 /** One attempt by an agent at an issue, executed by a runner under a lease. */
 export const runs = pgTable(
   "runs",
@@ -184,6 +226,9 @@ export const runs = pgTable(
     summary: text("summary"),
     error: text("error"),
     usage: jsonb("usage").$type<Record<string, unknown>>(),
+    /** Agent profile name and model resolved at claim time (PM-38). */
+    profile: text("profile"),
+    model: text("model"),
     ...timestamps,
   },
   (t) => [
@@ -259,6 +304,8 @@ export const settings = pgTable("settings", {
 });
 
 export type App = typeof apps.$inferSelect;
+export type AgentProfile = typeof agentProfiles.$inferSelect;
+export type AgentProfileRule = typeof agentProfileRules.$inferSelect;
 export type Issue = typeof issues.$inferSelect;
 export type Comment = typeof comments.$inferSelect;
 export type Activity = typeof activity.$inferSelect;

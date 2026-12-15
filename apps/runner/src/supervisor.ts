@@ -2,7 +2,7 @@
  * Supervises one run: keeps the lease alive, batches events, enforces abort on lost lease /
  * pause / shutdown, and always reports a final status.
  */
-import type { Issue, Run, RunEventInput } from "@pm/sdk";
+import type { Issue, ResolvedAgentProfile, Run, RunEventInput } from "@pm/sdk";
 import type { RunnerConfig } from "./config";
 import { keepAwake } from "./keep-awake";
 import type { ExecutionResult, Executor, Logger, RunnerApi } from "./types";
@@ -10,6 +10,8 @@ import type { ExecutionResult, Executor, Logger, RunnerApi } from "./types";
 export interface SuperviseOptions {
   run: Run;
   issue: Issue;
+  /** Execution profile resolved at claim time (PM-38). */
+  profile?: ResolvedAgentProfile | null;
   config: RunnerConfig;
   api: RunnerApi;
   executor: Executor;
@@ -69,6 +71,7 @@ export async function superviseRun(opts: SuperviseOptions): Promise<ExecutionRes
     result = await opts.executor({
       run,
       issue,
+      profile: opts.profile ?? null,
       config,
       api,
       signal: controller.signal,

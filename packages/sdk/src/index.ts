@@ -3,11 +3,14 @@ import type {
   CreateCommentInput,
   CreateIssueInput,
   IssueState,
+  ResolvedAgentProfile,
   RiskLevel,
   TrustLevel,
   UpdateAppInput,
   UpdateIssueInput,
 } from "@pm/shared";
+
+export type { ResolvedAgentProfile } from "@pm/shared";
 
 /** Wire types (dates are ISO strings over JSON). */
 export interface App {
@@ -78,6 +81,9 @@ export interface Run {
   summary: string | null;
   error: string | null;
   usage: Record<string, unknown> | null;
+  /** Agent profile name and model resolved at claim time (PM-38). */
+  profile: string | null;
+  model: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -250,7 +256,12 @@ export class PmClient {
     return this.req<{ paused: boolean; reason?: string }>("GET", "/settings/pause");
   }
   claimRun(input: { runnerName: string; appKeys: string[]; agent?: string }) {
-    return this.req<{ run: Run | null; issue: Issue | null; paused: boolean }>("POST", "/runs/claim", input);
+    return this.req<{
+      run: Run | null;
+      issue: Issue | null;
+      paused: boolean;
+      profile?: ResolvedAgentProfile;
+    }>("POST", "/runs/claim", input);
   }
   heartbeatRun(runId: string, input: { status?: "claimed" | "running"; branch?: string } = {}) {
     return this.req<{ run: Run; continue: boolean; paused: boolean }>(

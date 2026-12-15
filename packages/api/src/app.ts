@@ -3,10 +3,12 @@ import {
   AddDependencyInput,
   AppendRunEventsInput,
   ClaimRunInput,
+  CreateAgentProfileInput,
   CreateAppInput,
   CreateCommentInput,
   CreateDocumentInput,
   CreateIssueInput,
+  CreateProfileRuleInput,
   FinishRunInput,
   ListDocumentsQuery,
   ListIssuesQuery,
@@ -15,9 +17,11 @@ import {
   RunStatus,
   SetPauseInput,
   type TokenScope,
+  UpdateAgentProfileInput,
   UpdateAppInput,
   UpdateDocumentInput,
   UpdateIssueInput,
+  UpdateProfileRuleInput,
 } from "@pm/shared";
 import { and, eq, isNull } from "drizzle-orm";
 import { Hono, type MiddlewareHandler } from "hono";
@@ -52,6 +56,16 @@ import {
   resolveIssue,
   updateIssue,
 } from "./services/issues";
+import {
+  createAgentProfile,
+  createProfileRule,
+  deleteAgentProfile,
+  deleteProfileRule,
+  listAgentProfiles,
+  listProfileRules,
+  updateAgentProfile,
+  updateProfileRule,
+} from "./services/profiles";
 import {
   appendRunEvents,
   claimRun,
@@ -283,6 +297,39 @@ export function createApi(opts: CreateApiOptions) {
     const issue = await resolveIssue(opts.getDb(), c.req.param("ref"));
     return c.json({ activity: await listIssueActivity(opts.getDb(), issue.id) });
   });
+
+  // ---- agent profiles & routing rules (PM-38) ----
+  app.get("/profiles", read, async (c) => c.json({ profiles: await listAgentProfiles(opts.getDb()) }));
+
+  app.post("/profiles", admin, async (c) => {
+    const input = parse(CreateAgentProfileInput, await jsonBody(c));
+    return c.json(await createAgentProfile(opts.getDb(), c.get("principal").id, input), 201);
+  });
+
+  app.patch("/profiles/:name", admin, async (c) => {
+    const input = parse(UpdateAgentProfileInput, await jsonBody(c));
+    return c.json(await updateAgentProfile(opts.getDb(), c.get("principal").id, c.req.param("name"), input));
+  });
+
+  app.delete("/profiles/:name", admin, async (c) =>
+    c.json(await deleteAgentProfile(opts.getDb(), c.get("principal").id, c.req.param("name"))),
+  );
+
+  app.get("/profile-rules", read, async (c) => c.json({ rules: await listProfileRules(opts.getDb()) }));
+
+  app.post("/profile-rules", admin, async (c) => {
+    const input = parse(CreateProfileRuleInput, await jsonBody(c));
+    return c.json(await createProfileRule(opts.getDb(), c.get("principal").id, input), 201);
+  });
+
+  app.patch("/profile-rules/:id", admin, async (c) => {
+    const input = parse(UpdateProfileRuleInput, await jsonBody(c));
+    return c.json(await updateProfileRule(opts.getDb(), c.get("principal").id, c.req.param("id"), input));
+  });
+
+  app.delete("/profile-rules/:id", admin, async (c) =>
+    c.json(await deleteProfileRule(opts.getDb(), c.get("principal").id, c.req.param("id"))),
+  );
 
   // ---- runners & runs ----
   app.get("/runners", read, async (c) => c.json({ runners: await listRunners(opts.getDb()) }));

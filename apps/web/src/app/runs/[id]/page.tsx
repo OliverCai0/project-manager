@@ -91,6 +91,10 @@ export default async function RunPage({ params }: Params) {
         <aside className="space-y-4 text-sm" data-testid="run-meta">
           <Field label="Agent">{parseActor(run.agent).name}</Field>
           <Field label="Runner">{run.runnerName ?? "—"}</Field>
+          <Field label="Profile">{run.profile ?? "—"}</Field>
+          <Field label="Model">
+            {run.model ? <code className="font-mono text-xs">{run.model}</code> : "—"}
+          </Field>
           <Field label="Attempt">{run.attempt}</Field>
           <Field label="Branch">
             {run.branch ? <code className="font-mono text-xs">{run.branch}</code> : "—"}

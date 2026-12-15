@@ -1,4 +1,4 @@
-import type { Issue, PmClient, Run, RunEventInput, RunUsage } from "@pm/sdk";
+import type { Issue, PmClient, ResolvedAgentProfile, Run, RunEventInput, RunUsage } from "@pm/sdk";
 import type { RunnerConfig } from "./config";
 
 /** The subset of the SDK the runner uses (makes the loop testable with a fake). */
@@ -25,6 +25,8 @@ export interface RunContext {
   issue: Issue;
   config: RunnerConfig;
   api: RunnerApi;
+  /** Execution profile resolved at claim time (PM-38): model, time limit, extra tool denials. */
+  profile?: ResolvedAgentProfile | null;
   /** Aborted when the lease is lost, the runner is paused, or it is shutting down. */
   signal: AbortSignal;
   /** Buffered; flushed to the API periodically and at the end. */
