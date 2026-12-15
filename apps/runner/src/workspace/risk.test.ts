@@ -57,6 +57,23 @@ describe("classifyRisk (PM-25)", () => {
     expect(low(["apps/web/.env.example"]).low).toBe(false);
   });
 
+  it("rejects changes to the runner's own safety / merge-gate code", () => {
+    for (const path of [
+      "apps/runner/src/workspace/risk.ts",
+      "apps/runner/src/workspace/protected.ts",
+      "apps/runner/src/workspace/pipeline.ts",
+      "apps/runner/src/executors/claude.ts",
+      "apps/runner/src/resources.ts",
+      "apps/runner/src/config.ts",
+      "packages/api/src/services/runs.ts",
+    ]) {
+      const r = low([path]);
+      expect(r.low, path).toBe(false);
+      expect(r.reasons.join(" "), path).toContain("runner safety / merge-gate code");
+    }
+    expect(low(["apps/runner/README.md"]).low).toBe(true);
+  });
+
   it("rejects big diffs and wide diffs, with every reason listed", () => {
     expect(low(["src/a.ts"], { linesChanged: LOW_RISK_MAX_LINES + 1 }).reasons).toEqual([
       `diff too large (${LOW_RISK_MAX_LINES + 1} lines > ${LOW_RISK_MAX_LINES})`,
