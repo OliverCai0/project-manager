@@ -30,6 +30,14 @@ export const TOKEN_SCOPES = ["read", "write", "admin"] as const;
 export const TokenScope = z.enum(TOKEN_SCOPES);
 export type TokenScope = z.infer<typeof TokenScope>;
 
+export const DOC_KINDS = ["north_star", "design", "spec", "adr", "note"] as const;
+export const DocKind = z.enum(DOC_KINDS);
+export type DocKind = z.infer<typeof DocKind>;
+
+export const DOC_STATUSES = ["draft", "accepted", "superseded"] as const;
+export const DocStatus = z.enum(DOC_STATUSES);
+export type DocStatus = z.infer<typeof DocStatus>;
+
 // ---------- Identifiers ----------
 
 /** App key: 2–10 uppercase letters/digits, starting with a letter, e.g. "PM". */
@@ -113,6 +121,56 @@ export const AddDependencyInput = z.object({
   blockedByRef: z.string().min(1),
 });
 export type AddDependencyInput = z.infer<typeof AddDependencyInput>;
+
+// ---------- Documents ----------
+
+/** Doc slug: lowercase letters/digits/dashes, unique within an app, e.g. "vision" or "0001-architecture". */
+export const DocSlug = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{0,199}$/, "Slug must be lowercase letters, digits and dashes");
+
+const DocTags = z.array(z.string().min(1).max(50)).max(20);
+
+export const CreateDocumentInput = z.object({
+  slug: DocSlug,
+  title: z.string().min(1).max(300),
+  kind: DocKind.default("note"),
+  body: z.string().max(500_000),
+  status: DocStatus.default("draft"),
+  tags: DocTags.default([]),
+});
+export type CreateDocumentInput = z.infer<typeof CreateDocumentInput>;
+
+export const UpdateDocumentInput = z
+  .object({
+    title: z.string().min(1).max(300),
+    kind: DocKind,
+    body: z.string().max(500_000),
+    status: DocStatus,
+    tags: DocTags,
+  })
+  .partial();
+export type UpdateDocumentInput = z.infer<typeof UpdateDocumentInput>;
+
+/** Create-or-update by slug. kind/status/tags are only defaulted when the document is created. */
+export const UpsertDocumentInput = z.object({
+  slug: DocSlug,
+  title: z.string().min(1).max(300),
+  body: z.string().max(500_000),
+  kind: DocKind.optional(),
+  status: DocStatus.optional(),
+  tags: DocTags.optional(),
+});
+export type UpsertDocumentInput = z.infer<typeof UpsertDocumentInput>;
+
+export const ListDocumentsQuery = z.object({
+  kind: DocKind.optional(),
+  tag: z.string().optional(),
+  /** Case-insensitive substring match on slug, title and body. */
+  q: z.string().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+});
+export type ListDocumentsQuery = z.infer<typeof ListDocumentsQuery>;
 
 // ---------- Runs / runners ----------
 

@@ -74,6 +74,9 @@ describe("MCP server", () => {
         "add_dependency",
         "remove_dependency",
         "get_issue_activity",
+        "list_docs",
+        "get_doc",
+        "upsert_doc",
       ]),
     );
     expect(client.getInstructions()).toContain("next_issues");
@@ -134,6 +137,58 @@ describe("MCP server", () => {
     const client = await connect(tokens.reader as string);
     expect((await callJson(client, "list_apps")).length).toBeGreaterThan(0);
     const res = await client.callTool({ name: "create_issue", arguments: { appKey: "MCP", title: "nope" } });
+    expect(res.isError).toBe(true);
+    expect((res.content as { text: string }[])[0]?.text).toContain("forbidden");
+    await client.close();
+  });
+});
+
+describe("MCP document tools", () => {
+  it("upserts, gets and lists docs end-to-end, attributing writes to the principal", async () => {
+    const client = await connect(tokens.writer as string);
+
+    const created = await callJson(client, "upsert_doc", {
+      appKey: "MCP",
+      slug: "north-star",
+      title: "North star",
+      kind: "north_star",
+      body: "Ship it.",
+      status: "accepted",
+      tags: ["product"],
+    });
+    expect(created.created).toBe(true);
+    expect(created.document).toMatchObject({ slug: "north-star", updatedBy: "agent:writer" });
+
+    // second upsert updates in place and keeps the old body as a revision
+    const updated = await callJson(client, "upsert_doc", {
+      appKey: "MCP",
+      slug: "north-star",
+      title: "North star",
+      body: "Ship it, safely.",
+    });
+    expect(updated.created).toBe(false);
+    expect(updated.document.kind).toBe("north_star"); // omitted fields are untouched
+    expect(updated.document.status).toBe("accepted");
+
+    const doc = await callJson(client, "get_doc", { appKey: "MCP", slug: "north-star" });
+    expect(doc.body).toBe("Ship it, safely.");
+    expect(doc.revisionCount).toBe(1);
+
+    const docs = await callJson(client, "list_docs", { appKey: "MCP", kind: "north_star" });
+    expect(docs.map((d: { slug: string }) => d.slug)).toEqual(["north-star"]);
+
+    const missing = await client.callTool({ name: "get_doc", arguments: { appKey: "MCP", slug: "nope" } });
+    expect(missing.isError).toBe(true);
+    expect((missing.content as { text: string }[])[0]?.text).toContain("not_found");
+    await client.close();
+  });
+
+  it("requires write scope for upsert_doc", async () => {
+    const client = await connect(tokens.reader as string);
+    const res = await client.callTool({
+      name: "upsert_doc",
+      arguments: { appKey: "MCP", slug: "x", title: "x", body: "x" },
+    });
     expect(res.isError).toBe(true);
     expect((res.content as { text: string }[])[0]?.text).toContain("forbidden");
     await client.close();
