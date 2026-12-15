@@ -61,6 +61,7 @@ function ctx(
       appKey: "T1",
       title: "Do thing",
       labels,
+      riskLevel: "low",
       acceptanceCriteria: "- works",
     } as unknown as Issue,
     config,
@@ -332,6 +333,19 @@ describe("review gate (PM-26)", () => {
     // approved + autoMerge → merged; reviewer usage is folded into the run's usage
     expect(merged).toEqual(["https://github.com/o/r/pull/42"]);
     expect(result.usage).toMatchObject({ inputTokens: 7, outputTokens: 3 });
+  });
+
+  it("never auto-merges medium/high-risk issues, even when approved", async () => {
+    for (const riskLevel of ["medium", "high"]) {
+      // distinct run id per iteration → distinct branch (the bare remote keeps earlier pushes)
+      const c = ctx([], `${riskLevel}-run-0000000000`);
+      (c.issue as { riskLevel: string }).riskLevel = riskLevel;
+      const { d, merged } = reviewDeps(async () => approve);
+      const result = await runPipeline(c, d);
+      expect(result.status).toBe("succeeded");
+      expect(merged).toEqual([]);
+      expect(c.events.some((e) => e.message.includes(`not auto-merging ${riskLevel}-risk`))).toBe(true);
+    }
   });
 
   it("request changes fails the run with the feedback and never merges", async () => {

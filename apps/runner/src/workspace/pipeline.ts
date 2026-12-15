@@ -366,7 +366,14 @@ export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<
           prUrl,
         };
       }
-      if (review.verdict === "approve" && (deps.autoMerge ?? config.autoMerge)) {
+      const wantsMerge = review.verdict === "approve" && (deps.autoMerge ?? config.autoMerge);
+      // Interim guard until PM-25's risk classifier: only issues the owner/planner marked
+      // low-risk auto-merge. Everything else waits in review for a human/agent decision.
+      if (wantsMerge && issue.riskLevel !== "low") {
+        step(`reviewer approved; not auto-merging ${issue.riskLevel}-risk issue (needs a human merge)`, {
+          prUrl,
+        });
+      } else if (wantsMerge) {
         step("reviewer approved; enabling auto-merge", { prUrl });
         // A merge failure must not fail the (reviewed, approved) run: leave the PR for a human.
         await tolerate("auto-merge", () => (deps.mergePr ?? ghMergePr)({ dir, prUrl }));

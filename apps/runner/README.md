@@ -17,18 +17,19 @@ supervise: heartbeat every 30s (5-min lease) · batch events · abort on lost le
    ```
 2. Env vars (all optional except the token):
 
-| Var                                        | Default                                  |                                                                  |
-| ------------------------------------------ | ---------------------------------------- | ---------------------------------------------------------------- |
-| `PM_API_URL`                               | prod URL                                 |                                                                  |
-| `PM_RUNNER_TOKEN` / `PM_RUNNER_TOKEN_FILE` | `~/.config/project-manager/runner.token` | principal must be `runner:<name>`                                |
-| `PM_RUNNER_NAME`                           | hostname                                 | must match the token's principal suffix by convention            |
-| `PM_APP_KEYS`                              | `PM`                                     | apps this runner serves                                          |
-| `PM_REPOS`                                 | —                                        | `PM=/path/to/checkout` (required for non-noop executors)         |
-| `PM_EXECUTOR`                              | `noop`                                   | `noop` (smoke test, fails runs on purpose) · `claude` (PM-15)    |
-| `PM_MAX_CONCURRENT`                        | `1`                                      | parallel runs                                                    |
-| `PM_POLL_INTERVAL_MS`                      | `30000`                                  |                                                                  |
-| `PM_KEEP_AWAKE`                            | `true`                                   | `caffeinate -i` only while a run is active (macOS)               |
-| `PM_AUTO_MERGE`                            | `false`                                  | auto-merge reviewer-approved PRs (`gh pr merge --squash --auto`) |
+| Var                                        | Default                                  |                                                                    |
+| ------------------------------------------ | ---------------------------------------- | ------------------------------------------------------------------ |
+| `PM_API_URL`                               | prod URL                                 |                                                                    |
+| `PM_RUNNER_TOKEN` / `PM_RUNNER_TOKEN_FILE` | `~/.config/project-manager/runner.token` | principal must be `runner:<name>`                                  |
+| `PM_RUNNER_NAME`                           | hostname                                 | must match the token's principal suffix by convention              |
+| `PM_APP_KEYS`                              | `PM`                                     | apps this runner serves                                            |
+| `PM_REPOS`                                 | —                                        | `PM=/path/to/checkout` (required for non-noop executors)           |
+| `PM_EXECUTOR`                              | `noop`                                   | `noop` (smoke test, fails runs on purpose) · `claude` (PM-15)      |
+| `PM_MAX_CONCURRENT`                        | `1`                                      | parallel runs                                                      |
+| `PM_POLL_INTERVAL_MS`                      | `30000`                                  |                                                                    |
+| `PM_KEEP_AWAKE`                            | `true`                                   | `caffeinate -i` only while a run is active (macOS)                 |
+| `PM_AUTO_MERGE`                            | `false`                                  | auto-merge reviewer-approved PRs (`gh pr merge --squash --auto`)   |
+| `PM_MIN_AVAILABLE_GB`                      | `4`                                      | don't claim new work below this much available memory (0 disables) |
 
 ## Claude executor (`PM_EXECUTOR=claude`)
 
@@ -44,9 +45,18 @@ Pipeline per run: fresh worktree on `agent/<ref>-<run>` from `origin/main` → `
 
 After the PR opens, a **separate, read-only Claude Code run** (different prompt, no edit/commit/push/script tools) reviews the diff against the issue's acceptance criteria, verifies the claimed test evidence, and re-checks protected paths. Its verdict — with a per-criterion pass/fail line — is posted as a PR comment and an issue comment.
 
-- **Approve**: the run succeeds (issue → `in_review`); with `PM_AUTO_MERGE=true` the runner enables `gh pr merge --squash --auto`. Auto-merge never happens without an explicit reviewer approval.
+- **Approve**: the run succeeds (issue → `in_review`); with `PM_AUTO_MERGE=true` the runner enables `gh pr merge --squash --auto`. Auto-merge never happens without an explicit reviewer approval, and (until PM-25's risk classifier) only for issues with `riskLevel: low`; medium/high-risk PRs stay in review.
 - **Request changes**: the run is reported failed, so the API sends the issue back to `todo` and increments its attempt count; the feedback comment is included in the next attempt's prompt.
 - **Review failure** (CLI error, no verdict): not an approval — the issue stays `in_review` for a human, and the PR is left unmerged.
+
+## Resource limits (PM-31)
+
+A run used to fan out into parallel `tsc`, vitest workers on every core (each booting PGlite), a Next build and Next + Chromium for E2E, several times per run, which pushed a 24 GB Mac deep into swap. Now:
+
+- Every agent and validation subprocess gets `TURBO_CONCURRENCY=2`, `VITEST_MAX_WORKERS=2` and `NODE_OPTIONS=--max-old-space-size=3072`. The root `typecheck`/`test`/`build` scripts and all vitest configs honour these. Measured: an uncached `pnpm validate` takes about 20s and peaks at about 2 GB extra.
+- Agents run targeted package tests while iterating and the full `pnpm validate` once. `pnpm test:critical`, Playwright, dev servers and docker are denied, because CI and the preview deployment run them.
+- The runner doesn't claim new work while available memory (`vm_stat`) is below `PM_MIN_AVAILABLE_GB`.
+- Run it from a dedicated checkout of `origin/main` (e.g. `git worktree add --detach ~/.pm-runner/runner-main origin/main`) so service restarts never pick up whatever branch your main checkout is on.
 
 ## Run
 
