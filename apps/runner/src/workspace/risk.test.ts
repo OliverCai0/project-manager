@@ -46,6 +46,14 @@ describe("classifyRisk (PM-25)", () => {
     expect(low([".github/workflows/ci.yml"]).reasons[0]).toContain(".github");
     expect(low(["tests/critical/board.spec.ts"]).reasons[0]).toContain("critical test suite");
     expect(low([".githooks/pre-commit"]).low).toBe(false);
+    // ADDED critical tests are allowed in a PR (PM-44) but still never auto-merge: a human reviews them.
+    const added = classifyRisk({
+      files: [{ status: "A", path: "tests/critical/new.spec.ts" }],
+      linesChanged: 10,
+      issueRiskLevel: "low",
+    });
+    expect(added.low).toBe(false);
+    expect(added.reasons[0]).toContain("critical test suite");
   });
 
   it("rejects dependency and tooling-config changes", () => {
