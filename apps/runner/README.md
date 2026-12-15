@@ -67,7 +67,8 @@ pnpm --filter @pm/runner start            # foreground; Ctrl-C cancels in-flight
 ## Run as a background service (launchd)
 
 ```bash
-REPO="$PWD"; sed -e "s#__REPO__#$REPO#g" -e "s#__HOME__#$HOME#g" \
+REPO="$HOME/.pm-runner/runner-main"; NODE_BIN="$(dirname "$(command -v node)")"
+sed -e "s#__REPO__#$REPO#g" -e "s#__HOME__#$HOME#g" -e "s#__NODE_BIN__#$NODE_BIN#g" \
   apps/runner/launchd/com.projectmanager.runner.plist > ~/Library/LaunchAgents/com.projectmanager.runner.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.projectmanager.runner.plist
 tail -f ~/Library/Logs/pm-runner.log
@@ -76,6 +77,8 @@ launchctl bootout gui/$(id -u)/com.projectmanager.runner
 ```
 
 `KeepAlive` restarts it if it crashes; API outages are handled inside the loop with exponential backoff (2s → 5 min).
+
+The first time the service runs `claude`, macOS may show a Keychain dialog ("claude wants to use … Claude Code-credentials"). Click **Always Allow**. Until then the preflight times out after 20s and the runner doesn't claim work.
 
 ## Stop everything (kill switch)
 
