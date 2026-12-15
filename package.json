@@ -8,9 +8,9 @@
   },
   "scripts": {
     "dev": "turbo run dev",
-    "build": "turbo run build",
-    "typecheck": "turbo run typecheck",
-    "test": "turbo run test",
+    "build": "turbo run build --concurrency=${TURBO_CONCURRENCY:-10}",
+    "typecheck": "turbo run typecheck --concurrency=${TURBO_CONCURRENCY:-10}",
+    "test": "turbo run test --concurrency=${TURBO_CONCURRENCY:-10}",
     "lint": "biome check .",
     "format": "biome check --write .",
     "test:critical": "playwright test",

@@ -21,6 +21,7 @@ const config = (over: Partial<RunnerConfig> = {}): RunnerConfig => ({
   repos: {},
   workRoot: "/tmp/none",
   maxConcurrent: 1,
+  minAvailableGb: 0,
   pollIntervalMs: 5,
   heartbeatIntervalMs: 10,
   executor: "test",
@@ -111,6 +112,27 @@ describe("runner loop (fake API)", () => {
     );
     expect(api.updateIssue).toHaveBeenCalledWith("T-1", { state: "in_review" });
     expect(api.calls.some((c) => c.startsWith("events:"))).toBe(true);
+  });
+
+  it("does not claim when resources are short (e.g. low memory), and resumes when they recover", async () => {
+    let low = true;
+    const api = fakeApi();
+    const warnings: string[] = [];
+    await runRunner({
+      config: config(),
+      api,
+      executor: (async () => ({ status: "succeeded" })) as unknown as Executor,
+      log: { ...quiet, warn: (m) => warnings.push(m) },
+      signal: new AbortController().signal,
+      maxIterations: 3,
+      resourceCheck: async () => {
+        const r = low ? "only 2.0 GB memory available" : null;
+        low = false;
+        return r;
+      },
+    });
+    expect(warnings.filter((w) => w.includes("not claiming"))).toHaveLength(1);
+    expect(api.claimRun).toHaveBeenCalledTimes(2); // skipped only the low-memory iteration
   });
 
   it("does not claim while paused", async () => {

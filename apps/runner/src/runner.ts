@@ -4,6 +4,7 @@
  */
 import { backoffDelay, sleep } from "./backoff";
 import type { RunnerConfig } from "./config";
+import { memoryProblem } from "./resources";
 import { superviseRun } from "./supervisor";
 import type { Executor, Logger, RunnerApi } from "./types";
 
@@ -16,6 +17,8 @@ export interface RunnerOptions {
   signal: AbortSignal;
   /** Stop after this many loop iterations (tests). */
   maxIterations?: number;
+  /** Returns a reason not to claim (e.g. low memory), or null. Defaults to a memory check. */
+  resourceCheck?: () => Promise<string | null>;
 }
 
 export interface RunnerStats {
@@ -53,8 +56,10 @@ export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
 
       // Executor health (e.g. claude CLI logged in). Never claim work we can't do.
       let healthy = true;
-      if (!paused && inFlight.size < config.maxConcurrent && opts.executor.preflight) {
-        const problem = await opts.executor.preflight();
+      if (!paused && inFlight.size < config.maxConcurrent) {
+        const resourceCheck = opts.resourceCheck ?? (() => memoryProblem(config.minAvailableGb));
+        const problem =
+          (await resourceCheck()) ?? (opts.executor.preflight ? await opts.executor.preflight() : null);
         if (problem) {
           healthy = false;
           if (problem !== lastProblem) log.warn("executor not ready; not claiming", { problem });

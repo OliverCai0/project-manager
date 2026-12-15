@@ -263,6 +263,17 @@ describe("pipeline", () => {
     expect(v?.data?.durationMs as number).toBeGreaterThanOrEqual(50);
   });
 
+  it("runs validation with bounded parallelism and heap (PM-31)", async () => {
+    const probe = {
+      cmd: "node",
+      args: [
+        "-e",
+        "const e=process.env; process.exit(e.TURBO_CONCURRENCY==='2' && e.VITEST_MAX_WORKERS==='2' && /max-old-space-size/.test(e.NODE_OPTIONS||'') ? 0 : 7)",
+      ],
+    };
+    expect((await runPipeline(ctx(), deps({ validate: [probe] }))).status).toBe("succeeded");
+  });
+
   it("does not leak runner secrets into validation commands", async () => {
     process.env.PM_RUNNER_TOKEN = "super-secret";
     try {

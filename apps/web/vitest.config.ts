@@ -7,5 +7,9 @@ export default defineConfig({
   oxc: { jsx: { runtime: "automatic" } },
   // Mirror tsconfig's "@/*" → "./src/*" path alias.
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
-  test: { include: ["src/**/*.test.{ts,tsx}"], environment: "node" },
+  test: {
+    include: ["src/**/*.test.{ts,tsx}"],
+    environment: "node",
+    ...(process.env.VITEST_MAX_WORKERS ? { maxWorkers: Number(process.env.VITEST_MAX_WORKERS) } : {}),
+  },
 });
