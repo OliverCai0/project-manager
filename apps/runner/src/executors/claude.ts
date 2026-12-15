@@ -110,7 +110,17 @@ export function buildPrompt(issue: Issue, comments: { author: string; body: stri
 /** Preflight: is the CLI installed and logged in? Returns a problem string or null. */
 export async function preflight(): Promise<string | null> {
   try {
-    const r = await exec(CLAUDE_BIN(), ["auth", "status"], { cwd: process.cwd(), env: claudeEnv() });
+    // Under launchd the first keychain read can block on a macOS permission dialog: never hang.
+    const timeoutMs = Number(process.env.PM_PREFLIGHT_TIMEOUT_MS ?? 20_000);
+    const started = Date.now();
+    const r = await exec(CLAUDE_BIN(), ["auth", "status"], {
+      cwd: process.cwd(),
+      env: claudeEnv(),
+      timeoutMs,
+    });
+    if (r.code !== 0 && Date.now() - started >= timeoutMs - 50) {
+      return `claude auth status timed out after ${Math.round(timeoutMs / 1000)}s (macOS keychain permission dialog waiting for "Always Allow"?)`;
+    }
     const status = JSON.parse(r.stdout || "{}") as { loggedIn?: boolean };
     if (!status.loggedIn)
       return "claude CLI is not logged in (run `claude` then /login with your subscription)";

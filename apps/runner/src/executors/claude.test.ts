@@ -282,6 +282,18 @@ describe("claude executor (fake claude binary + real git)", () => {
     expect(prs).toHaveLength(0);
   });
 
+  it("preflight times out instead of hanging (e.g. pending keychain dialog under launchd)", async () => {
+    process.env.FAKE_CLAUDE_MODE = "hang";
+    process.env.PM_PREFLIGHT_TIMEOUT_MS = "500";
+    try {
+      const started = Date.now();
+      expect(await preflight()).toContain("timed out");
+      expect(Date.now() - started).toBeLessThan(5000);
+    } finally {
+      delete process.env.PM_PREFLIGHT_TIMEOUT_MS;
+    }
+  });
+
   it("preflight passes when logged in", async () => {
     expect(await preflight()).toBeNull();
   });

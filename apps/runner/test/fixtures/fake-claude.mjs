@@ -7,7 +7,9 @@ const args = process.argv.slice(2);
 const mode = process.env.FAKE_CLAUDE_MODE ?? "ok";
 const report = process.env.FAKE_CLAUDE_REPORT;
 
-if (args[0] === "auth" && args[1] === "status") {
+if (args[0] === "auth" && args[1] === "status" && mode === "hang") {
+  setTimeout(() => {}, 60_000); // simulates a pending keychain prompt
+} else if (args[0] === "auth" && args[1] === "status") {
   console.log(JSON.stringify({ loggedIn: mode !== "logged-out", authMethod: "claude.ai" }));
   process.exit(0);
 }
@@ -15,6 +17,7 @@ if (args[0] === "auth" && args[1] === "status") {
 // The worker run always passes --permission-mode; the read-only reviewer run never does.
 const isReview = !args.includes("--permission-mode");
 
+if (mode === "hang") await new Promise(() => {});
 const mcpIdx = args.indexOf("--mcp-config");
 let mcp = null;
 if (mcpIdx >= 0) {

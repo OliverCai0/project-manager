@@ -2,7 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   Project Manager runner as a per-user LaunchAgent. See apps/runner/README.md.
-  Replace __REPO__ (absolute path to this repo) and __HOME__ before installing.
+  Replace __REPO__ (absolute path to a dedicated checkout of origin/main), __HOME__ and
+  __NODE_BIN__ (directory containing node/pnpm, e.g. from nvm) before installing.
+  launchd does not read ~/.zshrc, so PATH must be explicit.
   Secrets are NOT stored here: the token is read from ~/.config/project-manager/runner.token.
 -->
 <plist version="1.0">
@@ -12,11 +14,12 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/zsh</string>
-    <string>-lc</string>
-    <string>exec pnpm --filter @pm/runner start</string>
+    <string>-c</string>
+    <string>exec __NODE_BIN__/pnpm --filter @pm/runner start</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
+    <key>PATH</key><string>__NODE_BIN__:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     <key>PM_API_URL</key><string>https://project-manager-gamma-ten.vercel.app</string>
     <key>PM_RUNNER_NAME</key><string>macbook</string>
     <key>PM_APP_KEYS</key><string>PM</string>
