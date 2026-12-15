@@ -1,7 +1,8 @@
 /**
  * End-to-end review flow (PM-26) against the real API (in-process, PGlite) and real git:
  * the reviewer's "request changes" sends the issue back to `todo` with feedback and a bumped
- * attempt count; a later approval moves it to review and triggers auto-merge.
+ * attempt count; a later approval of a low-risk change with green checks triggers the
+ * auto-merge gate (PM-25): squash-merge, passing production smoke, and the issue lands on done.
  */
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -87,6 +88,8 @@ describe("review flow against the real API (in-process)", () => {
       postPrComment: async (o) => {
         prComments.push(o.body);
       },
+      waitForChecks: async () => null, // checks green
+      smokeCheck: async () => null, // production healthy after merge
       mergePr: async (o) => {
         merged.push(o.prUrl);
       },
@@ -122,7 +125,8 @@ describe("review flow against the real API (in-process)", () => {
     expect(prComments[0]).toBe(review?.body); // same verdict posted on the PR
     expect(merged).toHaveLength(0); // no approval → no auto-merge
 
-    // Attempt 2: the reviewer approves.
+    // Attempt 2: the reviewer approves. The change is low-risk (one tiny file, low-risk issue),
+    // checks are green and the production smoke passes → squash-merge and issue → done (PM-25).
     verdict = {
       verdict: "approve",
       criteria: [{ verdict: "pass", text: "feature file exists: feature.test asserts it" }],
@@ -130,11 +134,13 @@ describe("review flow against the real API (in-process)", () => {
     expect((await loop()).finished).toEqual({ succeeded: 1 });
 
     after = await owner.getIssue(issue.ref);
-    expect(after.state).toBe("in_review");
+    expect(after.state).toBe("done");
     expect(after.attemptCount).toBe(1); // approvals don't burn attempts
-    expect(merged).toEqual(["https://github.com/o/r/pull/7"]); // approval → auto-merge
-    const approved = (await owner.listComments(issue.ref)).find((c) => c.body.includes("APPROVED"));
+    expect(merged).toEqual(["https://github.com/o/r/pull/7"]); // approval + low risk + green → merge
+    const allComments = await owner.listComments(issue.ref);
+    const approved = allComments.find((c) => c.body.includes("APPROVED"));
     expect(approved?.body).toContain("✅ feature file exists: feature.test asserts it");
+    expect(allComments.some((c) => c.body.includes("Auto-merged ✅"))).toBe(true);
 
     await close();
   }, 60_000);

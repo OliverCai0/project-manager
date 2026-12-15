@@ -3,20 +3,28 @@
  * everything around it is enforced by the runner, not trusted to the agent:
  *
  *   worktree (fresh branch from origin/<base>) → agent → commit → protected-path check
- *   → validation ladder (runner-executed) → push → PR → review gate (PM-26) → cleanup (always)
+ *   → validation ladder (runner-executed) → push → PR → review gate (PM-26)
+ *   → auto-merge gate (PM-25) → cleanup (always)
  *
  * The review gate is a separate read-only reviewer whose verdict is posted on the PR and the
  * issue. "Request changes" fails the run — the API then requeues the issue to `todo` and
  * increments its attempt count — and auto-merge only ever happens on an explicit approval.
+ *
+ * The auto-merge gate (PM-25) then squash-merges only when the change is deterministically
+ * low-risk (see workspace/risk.ts) AND the PR's checks are green, moving the issue to done; a
+ * post-merge production smoke failure opens an automatic revert PR. Anything else leaves the
+ * issue in review with a comment explaining why.
  */
 import type { Dirent } from "node:fs";
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 import type { RunUsage } from "@pm/sdk";
+import { sleep } from "../backoff";
 import { RESOURCE_LIMIT_ENV } from "../resources";
 import type { ExecutionResult, RunContext } from "../types";
 import { exec, run, sanitizedEnv } from "./exec";
 import { type ChangedFile, parseNameStatus, protectedViolations } from "./protected";
+import { classifyRisk, parseNumstat } from "./risk";
 
 export interface AgentStepResult {
   ok: boolean;
@@ -74,13 +82,33 @@ export interface PipelineDeps {
   review?: ReviewStep;
   /** Posts the review verdict on the PR. Default uses the `gh` CLI. */
   postPrComment?: (opts: { dir: string; prUrl: string; body: string }) => Promise<void>;
-  /** Merges an approved PR. Default: `gh pr merge --squash --auto` (waits for checks). */
+  /**
+   * Waits for the PR's checks to finish; returns null when all green, else why not.
+   * Default: `gh pr checks --watch --fail-fast`. No/zero checks is treated as not green.
+   */
+  waitForChecks?: (opts: { dir: string; prUrl: string; signal?: AbortSignal }) => Promise<string | null>;
+  /** Squash-merges a green, low-risk PR. Default: `gh pr merge --squash`. */
   mergePr?: (opts: { dir: string; prUrl: string }) => Promise<void>;
+  /**
+   * Production smoke check run after the merge; returns null when healthy, else the problem.
+   * Default: poll `<apiUrl>/api/v1/health` after letting the production deploy roll out.
+   */
+  smokeCheck?: (opts: { prUrl: string; signal?: AbortSignal }) => Promise<string | null>;
+  /** Opens a revert PR for the (merged) PR and returns its URL. Default uses git + `gh`. */
+  openRevertPr?: (opts: {
+    dir: string;
+    prUrl: string;
+    remote: string;
+    base: string;
+    title: string;
+    reason: string;
+  }) => Promise<string>;
   /** Auto-merge reviewer-approved PRs (falls back to config.autoMerge). */
   autoMerge?: boolean;
   baseBranch?: string;
   remote?: string;
   validateTimeoutMs?: number;
+  checksTimeoutMs?: number;
 }
 
 export const DEFAULT_VALIDATION = [
@@ -153,8 +181,91 @@ async function ghPrComment(opts: { dir: string; prUrl: string; body: string }) {
   await run("gh", ["pr", "comment", opts.prUrl, "--body", opts.body], opts.dir);
 }
 
+/** The merge only happens after waitForChecks reported green, so merge immediately (no --auto). */
 async function ghMergePr(opts: { dir: string; prUrl: string }) {
-  await run("gh", ["pr", "merge", opts.prUrl, "--squash", "--auto"], opts.dir);
+  await run("gh", ["pr", "merge", opts.prUrl, "--squash"], opts.dir);
+}
+
+function ghWaitForChecks(timeoutMs: number) {
+  return async (opts: { dir: string; prUrl: string; signal?: AbortSignal }): Promise<string | null> => {
+    // --fail-fast exits as soon as one required check fails; any non-zero exit (failed check,
+    // pending timeout, no checks reported) means "not green" and the PR waits for a human.
+    const r = await exec("gh", ["pr", "checks", opts.prUrl, "--watch", "--fail-fast"], {
+      cwd: opts.dir,
+      signal: opts.signal,
+      timeoutMs,
+    });
+    return r.code === 0 ? null : `\`gh pr checks --watch\` exit ${r.code}:\n${r.tail.slice(-1500)}`;
+  };
+}
+
+/**
+ * Best-effort production smoke: wait for the Vercel production deploy to roll out, then require
+ * the public health endpoint to answer `{ ok: true }`. Tunables: PM_SMOKE_DELAY_MS, PM_SMOKE_ATTEMPTS.
+ */
+export function healthSmokeCheck(apiUrl: string) {
+  return async (opts: { prUrl: string; signal?: AbortSignal }): Promise<string | null> => {
+    const url = `${apiUrl.replace(/\/$/, "")}/api/v1/health`;
+    const delayMs = Math.max(0, Number(process.env.PM_SMOKE_DELAY_MS ?? 3 * 60_000) || 0);
+    const attempts = Math.max(1, Number(process.env.PM_SMOKE_ATTEMPTS ?? 3) || 3);
+    await sleep(delayMs, opts.signal);
+    let last = "";
+    for (let i = 0; i < attempts; i++) {
+      if (i > 0) await sleep(15_000, opts.signal);
+      if (opts.signal?.aborted) return "smoke check aborted";
+      try {
+        const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+        const body = (await res.json().catch(() => ({}))) as { ok?: boolean };
+        if (res.ok && body.ok === true) return null;
+        last = `GET ${url} → ${res.status}${body.ok === true ? "" : " (ok !== true)"}`;
+      } catch (err) {
+        last = `GET ${url} failed: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    }
+    return last || "health endpoint never answered";
+  };
+}
+
+/** Revert the squash-merge commit on a fresh branch off the base and open a PR for it. */
+async function ghRevertPr(opts: {
+  dir: string;
+  prUrl: string;
+  remote: string;
+  base: string;
+  title: string;
+  reason: string;
+}): Promise<string> {
+  const { dir } = opts;
+  const sha = await run(
+    "gh",
+    ["pr", "view", opts.prUrl, "--json", "mergeCommit", "-q", ".mergeCommit.oid"],
+    dir,
+  );
+  if (!/^[0-9a-f]{7,40}$/.test(sha)) throw new Error(`could not resolve merge commit (got "${sha}")`);
+  const branch = `revert/${sha.slice(0, 8)}`;
+  await run("git", ["fetch", opts.remote, opts.base], dir);
+  await run("git", ["switch", "-c", branch, `${opts.remote}/${opts.base}`], dir);
+  await run(
+    "git",
+    [
+      "-c",
+      "user.name=PM Agent",
+      "-c",
+      "user.email=agent@project-manager.invalid",
+      "revert",
+      "--no-edit",
+      sha,
+    ],
+    dir,
+  );
+  await run("git", ["push", "-u", opts.remote, branch], dir);
+  return ghCreatePr({
+    dir,
+    branch,
+    base: opts.base,
+    title: `Revert: ${opts.title}`,
+    body: `Automatic revert of ${opts.prUrl} (commit ${sha}).\n\n${opts.reason}\n\n🤖 Opened by the Project Manager runner (PM-25)`,
+  });
 }
 
 function addNum(a?: number, b?: number): number | undefined {
@@ -218,6 +329,8 @@ export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<
   };
 
   let usage: RunUsage | undefined;
+  /** Set to "done" only after a successful auto-merge with a passing production smoke check. */
+  let nextIssueState: ExecutionResult["nextIssueState"];
   try {
     // 1. Fresh worktree on a new branch from the latest remote base.
     await mkdir(config.workRoot, { recursive: true });
@@ -366,20 +479,107 @@ export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<
           prUrl,
         };
       }
+      // Auto-merge gate (PM-25): approval + autoMerge on + deterministically low-risk + green
+      // checks → squash-merge and the issue moves to done. Every other outcome leaves the issue
+      // in review with a comment (on the PR and the issue) saying exactly why.
       const wantsMerge = review.verdict === "approve" && (deps.autoMerge ?? config.autoMerge);
-      // Interim guard until PM-25's risk classifier: only issues the owner/planner marked
-      // low-risk auto-merge. Everything else waits in review for a human/agent decision.
-      if (wantsMerge && issue.riskLevel !== "low") {
-        step(`reviewer approved; not auto-merging ${issue.riskLevel}-risk issue (needs a human merge)`, {
-          prUrl,
+      if (wantsMerge) {
+        const notifyInReview = async (head: string, why: string, detail?: string) => {
+          step(`not done: ${why}`, { prUrl });
+          const body = [
+            `${head} — ${issue.ref} stays in review (attempt ${runRow.attempt})`,
+            `PR: ${prUrl}`,
+            `**Why:** ${why}`,
+            detail ?? "",
+            "🤖 Project Manager runner (PM-25 auto-merge gate)",
+          ]
+            .filter(Boolean)
+            .join("\n\n");
+          await tolerate("posting merge-decision PR comment", () =>
+            (deps.postPrComment ?? ghPrComment)({ dir, prUrl, body }),
+          );
+          await tolerate("posting merge-decision issue comment", () =>
+            ctx.api.addComment(issue.ref, { body }),
+          );
+        };
+        const risk = classifyRisk({
+          files,
+          linesChanged: parseNumstat(
+            await run("git", ["diff", "--numstat", `${remote}/${base}...HEAD`], dir),
+          ),
+          issueRiskLevel: issue.riskLevel,
         });
-      } else if (wantsMerge) {
-        step("reviewer approved; enabling auto-merge", { prUrl });
-        // A merge failure must not fail the (reviewed, approved) run: leave the PR for a human.
-        await tolerate("auto-merge", () => (deps.mergePr ?? ghMergePr)({ dir, prUrl }));
+        if (!risk.low) {
+          await notifyInReview(
+            "**Not auto-merged ⏸️**",
+            "the change is not low-risk",
+            `Risk assessment:\n${risk.reasons.map((r) => `- ${r}`).join("\n")}`,
+          );
+        } else {
+          step("low-risk change; waiting for PR checks", { prUrl });
+          const waitForChecks = deps.waitForChecks ?? ghWaitForChecks(deps.checksTimeoutMs ?? 30 * 60_000);
+          const checksProblem = await waitForChecks({ dir, prUrl, signal: ctx.signal }).catch(
+            (err: unknown) =>
+              `waiting for checks errored: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          if (checksProblem) {
+            await notifyInReview("**Not auto-merged ⏸️**", "required checks are not green", checksProblem);
+          } else {
+            let merged = false;
+            try {
+              await (deps.mergePr ?? ghMergePr)({ dir, prUrl });
+              merged = true;
+            } catch (err) {
+              await notifyInReview(
+                "**Not auto-merged ⏸️**",
+                "the squash-merge failed",
+                err instanceof Error ? err.message : String(err),
+              );
+            }
+            if (merged) {
+              step("squash-merged; running production smoke check", { prUrl });
+              const smokeProblem = await (deps.smokeCheck ?? healthSmokeCheck(config.apiUrl))({
+                prUrl,
+                signal: ctx.signal,
+              }).catch(
+                (err: unknown) => `smoke check errored: ${err instanceof Error ? err.message : String(err)}`,
+              );
+              if (!smokeProblem) {
+                nextIssueState = "done";
+                step("production smoke passed; issue → done", { prUrl });
+                await tolerate("posting auto-merge comment", () =>
+                  ctx.api.addComment(issue.ref, {
+                    body: `**Auto-merged ✅** — ${prUrl} was low-risk with green checks and the production smoke check passed. ${issue.ref} → done.\n\n🤖 Project Manager runner (PM-25 auto-merge gate)`,
+                  }),
+                );
+              } else {
+                step("production smoke FAILED; opening revert PR", { prUrl, problem: smokeProblem });
+                let revertNote: string;
+                try {
+                  const revertUrl = await (deps.openRevertPr ?? ghRevertPr)({
+                    dir,
+                    prUrl,
+                    remote,
+                    base,
+                    title,
+                    reason: `Production smoke check failed after the merge: ${smokeProblem}`,
+                  });
+                  revertNote = `Automatic revert PR opened: ${revertUrl}`;
+                } catch (err) {
+                  revertNote = `⚠️ Could not open the revert PR (${err instanceof Error ? err.message : String(err)}) — revert ${prUrl} manually.`;
+                }
+                await notifyInReview(
+                  "**Merged, but production smoke FAILED 🔥**",
+                  `the production smoke check failed after the merge: ${smokeProblem}`,
+                  revertNote,
+                );
+              }
+            }
+          }
+        }
       }
     }
-    return { status: "succeeded", summary: agent.summary, prUrl, branch, usage };
+    return { status: "succeeded", summary: agent.summary, prUrl, branch, usage, nextIssueState };
   } finally {
     // 7. Always clean up the worktree (the pushed branch lives on in the remote / PR).
     await exec("git", ["worktree", "remove", "--force", dir], { cwd: repo }).catch(() => {});

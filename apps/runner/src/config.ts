@@ -25,7 +25,10 @@ export interface RunnerConfig {
   heartbeatIntervalMs: number;
   /** Executor to use: "noop" (smoke test) or "claude" (PM-15). */
   executor: string;
-  /** Auto-merge reviewer-approved PRs (PM-26). Off by default; approval is still required. */
+  /**
+   * Auto-merge reviewer-approved PRs that pass the PM-25 risk gate (low-risk diff + green
+   * checks). Off by default; reviewer approval is always required.
+   */
   autoMerge: boolean;
   version: string;
 }
