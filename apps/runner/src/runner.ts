@@ -2,6 +2,7 @@
  * The runner main loop: heartbeat → (if not paused and has capacity) claim → supervise.
  * All API calls are wrapped with exponential backoff so outages never crash the daemon.
  */
+import { codingRuns } from "./activity";
 import { backoffDelay, sleep } from "./backoff";
 import type { RunnerConfig } from "./config";
 import { memoryProblem } from "./resources";
@@ -81,6 +82,8 @@ export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
         if (!claim.run || !claim.issue) break;
         stats.claimed++;
         log.info("claimed", { run: claim.run.id, issue: claim.issue.ref, attempt: claim.run.attempt });
+        // The local-model memory guard (PM-40) refuses to load a model while this counter is > 0.
+        const endCodingRun = codingRuns.begin();
         const p = superviseRun({
           run: claim.run,
           issue: claim.issue,
@@ -99,7 +102,10 @@ export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
               pr: r.prUrl,
             });
           })
-          .finally(() => inFlight.delete(p));
+          .finally(() => {
+            endCodingRun();
+            inFlight.delete(p);
+          });
         inFlight.add(p);
       }
       stats.consecutiveFailures = 0;
