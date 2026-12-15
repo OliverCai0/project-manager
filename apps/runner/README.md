@@ -28,7 +28,7 @@ supervise: heartbeat every 30s (5-min lease) · batch events · abort on lost le
 | `PM_MAX_CONCURRENT`                        | `1`                                      | parallel runs                                                      |
 | `PM_POLL_INTERVAL_MS`                      | `30000`                                  |                                                                    |
 | `PM_KEEP_AWAKE`                            | `true`                                   | `caffeinate -i` only while a run is active (macOS)                 |
-| `PM_AUTO_MERGE`                            | `false`                                  | auto-merge reviewer-approved PRs (`gh pr merge --squash --auto`)   |
+| `PM_AUTO_MERGE`                            | `false`                                  | squash-merge approved, low-risk, green-check PRs (PM-25)           |
 | `PM_MIN_AVAILABLE_GB`                      | `4`                                      | don't claim new work below this much available memory (0 disables) |
 
 ## Claude executor (`PM_EXECUTOR=claude`)
@@ -45,9 +45,20 @@ Pipeline per run: fresh worktree on `agent/<ref>-<run>` from `origin/main` → `
 
 After the PR opens, a **separate, read-only Claude Code run** (different prompt, no edit/commit/push/script tools) reviews the diff against the issue's acceptance criteria, verifies the claimed test evidence, and re-checks protected paths. Its verdict — with a per-criterion pass/fail line — is posted as a PR comment and an issue comment.
 
-- **Approve**: the run succeeds (issue → `in_review`); with `PM_AUTO_MERGE=true` the runner enables `gh pr merge --squash --auto`. Auto-merge never happens without an explicit reviewer approval, and (until PM-25's risk classifier) only for issues with `riskLevel: low`; medium/high-risk PRs stay in review.
+- **Approve**: the run succeeds (issue → `in_review`), then the auto-merge gate (PM-25) takes over — see below. Auto-merge never happens without an explicit reviewer approval.
 - **Request changes**: the run is reported failed, so the API sends the issue back to `todo` and increments its attempt count; the feedback comment is included in the next attempt's prompt.
 - **Review failure** (CLI error, no verdict): not an approval — the issue stays `in_review` for a human, and the PR is left unmerged.
+
+### Auto-merge gate (PM-25)
+
+With `PM_AUTO_MERGE=true`, a reviewer-approved PR is squash-merged only when **all** of these deterministic conditions hold (`src/workspace/risk.ts`):
+
+- the issue's `riskLevel` is `low`, and
+- no file touches migrations, the DB schema, `tests/critical`, `.github`/`.githooks`, auth/credential code, dependency manifests (`package.json`, `pnpm-lock.yaml`, …), tooling config or `.env*`, and
+- the diff is small (≤ 400 changed lines, ≤ 20 files), and
+- `gh pr checks --watch` reports every check green.
+
+Then: `gh pr merge --squash` → production smoke check (poll `<PM_API_URL>/api/v1/health` after `PM_SMOKE_DELAY_MS`, default 3 min, for `PM_SMOKE_ATTEMPTS` tries) → issue → `done`. A smoke failure opens an **automatic revert PR** (`git revert` of the squash commit) and keeps the issue `in_review`. Any skipped or failed step is explained in a comment on both the PR and the issue.
 
 ## Resource limits (PM-31)
 

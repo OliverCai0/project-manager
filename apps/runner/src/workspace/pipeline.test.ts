@@ -310,6 +310,9 @@ describe("review gate (PM-26)", () => {
       postPrComment: async (o) => {
         prComments.push(o.body);
       },
+      // checks green + production smoke healthy unless a test overrides them
+      waitForChecks: async () => null,
+      smokeCheck: async () => null,
       mergePr: async (o) => {
         merged.push(o.prUrl);
       },
@@ -325,27 +328,127 @@ describe("review gate (PM-26)", () => {
     expect(result.status).toBe("succeeded");
     // same review body on the PR and the issue, with one verdict line per criterion
     expect(prComments).toHaveLength(1);
-    expect(c.comments).toEqual(prComments);
+    expect(c.comments[0]).toEqual(prComments[0]);
     expect(prComments[0]).toContain("APPROVED");
     expect(prComments[0]).toContain("✅ works: proven by feature.test.ts");
     expect(prComments[0]).toContain("T1-7 (attempt 2)");
     expect(prComments[0]).toContain("https://github.com/o/r/pull/42");
-    // approved + autoMerge → merged; reviewer usage is folded into the run's usage
+    // approved + autoMerge + low-risk + green checks → merged, smoke ok → issue done (PM-25)
     expect(merged).toEqual(["https://github.com/o/r/pull/42"]);
+    expect(result.nextIssueState).toBe("done");
+    expect(c.comments[1]).toContain("Auto-merged ✅");
+    // reviewer usage is folded into the run's usage
     expect(result.usage).toMatchObject({ inputTokens: 7, outputTokens: 3 });
   });
 
-  it("never auto-merges medium/high-risk issues, even when approved", async () => {
+  it("never auto-merges medium/high-risk issues, even when approved (stays in review + comment)", async () => {
     for (const riskLevel of ["medium", "high"]) {
       // distinct run id per iteration → distinct branch (the bare remote keeps earlier pushes)
       const c = ctx([], `${riskLevel}-run-0000000000`);
       (c.issue as { riskLevel: string }).riskLevel = riskLevel;
-      const { d, merged } = reviewDeps(async () => approve);
+      const { d, prComments, merged } = reviewDeps(async () => approve);
       const result = await runPipeline(c, d);
       expect(result.status).toBe("succeeded");
+      expect(result.nextIssueState).toBeUndefined(); // supervisor default: in_review
       expect(merged).toEqual([]);
-      expect(c.events.some((e) => e.message.includes(`not auto-merging ${riskLevel}-risk`))).toBe(true);
+      // the decision is explained on the PR and the issue
+      const decision = prComments.find((b) => b.includes("Not auto-merged"));
+      expect(decision).toContain("not low-risk");
+      expect(decision).toContain(`the issue is marked ${riskLevel}-risk`);
+      expect(c.comments).toContain(decision);
     }
+  });
+
+  it("never auto-merges risky paths or big diffs, explaining every reason", async () => {
+    // new migration + schema change: allowed past the protected-path check, but never low-risk
+    const agent = writes({
+      "packages/db/migrations/0009_add_col.sql": "ALTER TABLE x ADD COLUMN y text;\n",
+      "packages/db/src/schema.ts": "export const y = 1;\n",
+    });
+    const c = ctx([], "4444444444444444");
+    const { d, prComments, merged } = reviewDeps(async () => approve, { agent });
+    expect((await runPipeline(c, d)).nextIssueState).toBeUndefined();
+    expect(merged).toEqual([]);
+    expect(prComments[1]).toContain("touches database migrations (packages/db/migrations/0009_add_col.sql)");
+    expect(prComments[1]).toContain("changes the database schema (packages/db/src/schema.ts)");
+
+    // > 400 changed lines is never low-risk, even on harmless paths
+    const big = ctx([], "5555555555555555");
+    const bigDeps = reviewDeps(async () => approve, {
+      agent: writes({ "src/generated.ts": `${"export const x = 1;\n".repeat(401)}` }),
+    });
+    expect((await runPipeline(big, bigDeps.d)).nextIssueState).toBeUndefined();
+    expect(bigDeps.merged).toEqual([]);
+    expect(bigDeps.prComments[1]).toContain("diff too large");
+  });
+
+  it("does not merge until checks are green; a red/erroring check watch stays in review", async () => {
+    for (const [id, waitForChecks] of [
+      ["6666666666666666", async () => "`gh pr checks` exit 1: lint failed"],
+      [
+        "7777777777777777",
+        async () => {
+          throw new Error("gh timed out");
+        },
+      ],
+    ] as const) {
+      const c = ctx([], id);
+      const { d, prComments, merged } = reviewDeps(async () => approve, { waitForChecks });
+      const result = await runPipeline(c, d);
+      expect(result.status).toBe("succeeded");
+      expect(result.nextIssueState).toBeUndefined();
+      expect(merged).toEqual([]);
+      expect(prComments[1]).toContain("required checks are not green");
+      expect(c.comments[1]).toBe(prComments[1]);
+    }
+  });
+
+  it("a failed merge stays in review with the error instead of done", async () => {
+    const c = ctx([], "8888888888888888");
+    const { d, prComments } = reviewDeps(async () => approve, {
+      mergePr: async () => {
+        throw new Error("merge conflict");
+      },
+    });
+    const result = await runPipeline(c, d);
+    expect(result.status).toBe("succeeded");
+    expect(result.nextIssueState).toBeUndefined();
+    expect(prComments[1]).toContain("squash-merge failed");
+    expect(prComments[1]).toContain("merge conflict");
+  });
+
+  it("post-merge smoke failure opens an automatic revert PR and keeps the issue in review", async () => {
+    const reverts: unknown[] = [];
+    const c = ctx([], "9999999999999999");
+    const { d, prComments, merged } = reviewDeps(async () => approve, {
+      smokeCheck: async () => "GET /api/v1/health → 500",
+      openRevertPr: async (o) => {
+        reverts.push(o);
+        return "https://github.com/o/r/pull/43";
+      },
+    });
+    const result = await runPipeline(c, d);
+    expect(result.status).toBe("succeeded");
+    expect(merged).toHaveLength(1); // it DID merge — the smoke failure is post-merge
+    expect(result.nextIssueState).toBeUndefined(); // but the issue is not done
+    expect(reverts[0]).toMatchObject({ prUrl: "https://github.com/o/r/pull/42", base: "main" });
+    expect(prComments[1]).toContain("production smoke");
+    expect(prComments[1]).toContain("GET /api/v1/health → 500");
+    expect(prComments[1]).toContain("https://github.com/o/r/pull/43"); // revert PR linked
+    expect(c.comments[1]).toBe(prComments[1]);
+  });
+
+  it("if the revert PR cannot be opened, the comment demands a manual revert", async () => {
+    const c = ctx([], "aaaaaaaaaaaaaaaa");
+    const { d, prComments } = reviewDeps(async () => approve, {
+      smokeCheck: async () => "health check failed",
+      openRevertPr: async () => {
+        throw new Error("gh is down");
+      },
+    });
+    expect((await runPipeline(c, d)).nextIssueState).toBeUndefined();
+    expect(prComments[1]).toContain("Could not open the revert PR");
+    expect(prComments[1]).toContain("revert https://github.com/o/r/pull/42 manually");
   });
 
   it("request changes fails the run with the feedback and never merges", async () => {
