@@ -2,8 +2,8 @@
  * The work pipeline every agent run goes through. The agent step is pluggable (PM-15: Claude Code);
  * everything around it is enforced by the runner, not trusted to the agent:
  *
- *   worktree (fresh branch from origin/<base>) → agent → commit → protected-path check
- *   → validation ladder (runner-executed) → push → PR → review gate (PM-26)
+ *   worktree (fresh branch from origin/<base>) → agent → safe auto-format fix → commit
+ *   → protected-path check → validation ladder (runner-executed) → push → PR → review gate (PM-26)
  *   → auto-merge gate (PM-25) → cleanup (always)
  *
  * The review gate is a separate read-only reviewer whose verdict is posted on the PR and the
@@ -14,6 +14,12 @@
  * low-risk (see workspace/risk.ts) AND the PR's checks are green, moving the issue to done; a
  * post-merge production smoke failure opens an automatic revert PR. Anything else leaves the
  * issue in review with a comment explaining why.
+ *
+ * A run that fails after the agent produced changes (commit/protected-path/validation) pushes
+ * the work to a disposable `failed/<ref>-<run>` branch and links it on the issue, instead of the
+ * worktree cleanup silently discarding it (PM-49) — except when the failure is secrets-shaped
+ * (a gitleaks-rejected commit, or an `.env*` protected-path violation), which is never preserved.
+ * Review-gate failures need no extra preservation: the PR branch is already pushed and durable.
  */
 import type { Dirent } from "node:fs";
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
@@ -71,6 +77,25 @@ export interface PipelineDeps {
   agent: (ctx: RunContext, dir: string) => Promise<AgentStepResult>;
   /** Validation command run by the runner in the worktree (default: pnpm install + pnpm validate). */
   validate?: { cmd: string; args: string[] }[];
+  /**
+   * Runs biome's SAFE auto-fixes (never `--unsafe`) on the changed files before the runner
+   * commits (PM-49): the agent may forget to run `pnpm format`, and fixing nits here keeps the
+   * pre-commit hook's own `biome check --staged` from rejecting an otherwise-good run. This is
+   * best-effort — any failure is logged and ignored; a real (unfixable) lint error still fails
+   * validation exactly as before. Default: `pnpm exec biome check --write`.
+   */
+  formatFix?: (opts: {
+    dir: string;
+    files: string[];
+    signal?: AbortSignal;
+  }) => Promise<{ ok: boolean; tail?: string }>;
+  /**
+   * Pushes the current `HEAD` to a disposable `failed/<ref>-<run>` branch (no PR) so a failed
+   * run's work survives worktree cleanup (PM-49). Default: `git push`.
+   */
+  pushFailedBranch?: (opts: { dir: string; remote: string; failedBranch: string }) => Promise<void>;
+  /** Web URL for a pushed branch, used in the "work preserved" issue comment. Default: `gh repo view`. */
+  branchWebUrl?: (opts: { dir: string; branch: string }) => Promise<string>;
   /** Opens the PR and returns its URL. Default uses the `gh` CLI (owner's login). */
   openPr?: (opts: {
     dir: string;
@@ -165,6 +190,46 @@ export async function removeTurboCaches(root: string): Promise<string[]> {
 
 export function branchName(issueRef: string, runId: string): string {
   return `agent/${issueRef.toLowerCase()}-${runId.slice(0, 8)}`;
+}
+
+/** Disposable branch a failed run's work is preserved on (PM-49) — never gets a PR. */
+export function failedBranchName(issueRef: string, runId: string): string {
+  return `failed/${issueRef.toLowerCase()}-${runId.slice(0, 8)}`;
+}
+
+async function pnpmBiomeFormatFix(opts: {
+  dir: string;
+  files: string[];
+  signal?: AbortSignal;
+}): Promise<{ ok: boolean; tail?: string }> {
+  const r = await exec(
+    "pnpm",
+    ["exec", "biome", "check", "--write", "--no-errors-on-unmatched", ...opts.files],
+    {
+      cwd: opts.dir,
+      env: sanitizedEnv(),
+      signal: opts.signal,
+      timeoutMs: 2 * 60_000,
+    },
+  );
+  return { ok: r.code === 0, tail: r.tail };
+}
+
+async function ghPushFailedBranch(opts: {
+  dir: string;
+  remote: string;
+  failedBranch: string;
+}): Promise<void> {
+  await run("git", ["push", opts.remote, `HEAD:refs/heads/${opts.failedBranch}`], opts.dir);
+}
+
+async function ghBranchWebUrl(opts: { dir: string; branch: string }): Promise<string> {
+  const nameWithOwner = await run(
+    "gh",
+    ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
+    opts.dir,
+  );
+  return `https://github.com/${nameWithOwner}/tree/${opts.branch}`;
 }
 
 async function ghCreatePr(opts: { dir: string; branch: string; base: string; title: string; body: string }) {
@@ -329,6 +394,41 @@ export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<
     ctx.log.info(message, { run: runRow.id, ...data });
   };
 
+  /**
+   * Push the agent's (already committed) work to a disposable `failed/<ref>-<run>` branch and
+   * link it on the issue, so the next attempt (or a human) can continue from it instead of the
+   * worktree cleanup silently discarding it (PM-49). Never called for secrets-related failures —
+   * callers must not invoke this when the failure involves a gitleaks finding or an `.env*`
+   * protected-path violation, since that would publish secret-shaped content to the (public) remote.
+   */
+  const preserveFailedWork = async (error: string): Promise<void> => {
+    const failedBranch = failedBranchName(issue.ref, runRow.id);
+    try {
+      await (deps.pushFailedBranch ?? ghPushFailedBranch)({ dir, remote, failedBranch });
+    } catch (err) {
+      ctx.log.warn("could not preserve failed branch", { run: runRow.id, error: String(err) });
+      return;
+    }
+    let link = failedBranch;
+    try {
+      link = await (deps.branchWebUrl ?? ghBranchWebUrl)({ dir, branch: failedBranch });
+    } catch {
+      // No `gh` / not a GitHub remote — fall back to the bare branch name.
+    }
+    await ctx.api
+      .addComment(issue.ref, {
+        body: [
+          `**Run failed** (attempt ${runRow.attempt}) — work preserved on branch \`${failedBranch}\`: ${link}`,
+          `**Why:** ${error}`,
+          "The next attempt (or a human) may continue from this branch instead of starting over.",
+          "🤖 Project Manager runner",
+        ].join("\n\n"),
+      })
+      .catch((err) =>
+        ctx.log.warn("failed to comment preserved branch", { run: runRow.id, error: String(err) }),
+      );
+  };
+
   let usage: RunUsage | undefined;
   /** Set to "done" only after a successful auto-merge with a passing production smoke check. */
   let nextIssueState: ExecutionResult["nextIssueState"];
@@ -352,25 +452,57 @@ export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<
       return { status: isInfraError(error) ? "cancelled" : "failed", error, usage, branch };
     }
 
-    // 3. Commit anything the agent left uncommitted.
+    // 3. Stage everything (captures any commits the agent made itself, plus anything left
+    // uncommitted), auto-fix safe formatting on whatever changed (PM-49), then commit.
     await run("git", ["add", "-A"], dir);
+    const preFormatFiles = parseNameStatus(
+      await run("git", ["diff", "--name-status", "--cached", `${remote}/${base}`], dir),
+    )
+      .filter((f) => f.status !== "D")
+      .map((f) => f.path);
+    if (preFormatFiles.length) {
+      step("auto-fixing safe formatting issues", { files: preFormatFiles.length });
+      const fix = await (deps.formatFix ?? pnpmBiomeFormatFix)({
+        dir,
+        files: preFormatFiles,
+        signal: ctx.signal,
+      }).catch((err) => ({ ok: false, tail: err instanceof Error ? err.message : String(err) }));
+      ctx.emit({
+        type: "status",
+        message: fix.ok ? "biome auto-fix applied" : "biome auto-fix found issues it could not safely fix",
+        data: { ok: fix.ok, tail: fix.tail?.slice(-2000) },
+      });
+      await run("git", ["add", "-A"], dir); // re-stage anything biome rewrote
+    }
     const dirty = (await exec("git", ["diff", "--cached", "--quiet"], { cwd: dir })).code !== 0;
     const title = agent.title?.trim() || `${issue.ref}: ${issue.title}`;
     if (dirty) {
-      await run(
-        "git",
-        [
-          "-c",
-          "user.name=PM Agent",
-          "-c",
-          "user.email=agent@project-manager.invalid",
-          "commit",
-          "-q",
-          "-m",
-          title,
-        ],
-        dir,
-      );
+      try {
+        await run(
+          "git",
+          [
+            "-c",
+            "user.name=PM Agent",
+            "-c",
+            "user.email=agent@project-manager.invalid",
+            "commit",
+            "-q",
+            "-m",
+            title,
+          ],
+          dir,
+        );
+      } catch (err) {
+        // The pre-commit hook is atomic: nothing was committed, so there is no new work to
+        // preserve (never relevant for gitleaks rejections, which is exactly the point: a secret
+        // never reaches even a disposable branch).
+        return {
+          status: "failed",
+          error: `commit failed: ${err instanceof Error ? err.message : String(err)}`,
+          usage,
+          branch,
+        };
+      }
     }
     const files: ChangedFile[] = parseNameStatus(
       await run("git", ["diff", "--name-status", `${remote}/${base}...HEAD`], dir),
@@ -382,12 +514,13 @@ export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<
     const violations = protectedViolations(files, issue.labels);
     if (violations.length) {
       ctx.emit({ type: "validation", message: "protected paths modified", data: { violations } });
-      return {
-        status: "failed",
-        error: `protected paths modified without the allow-protected label: ${violations.join(", ")}`,
-        usage,
-        branch,
-      };
+      const error = `protected paths modified without the allow-protected label: ${violations.join(", ")}`;
+      // Never preserve a run that touched `.env*` — those violations are secrets-shaped by
+      // definition, and the whole point of the carve-out is to keep them off even a disposable
+      // branch on the (public) remote (PM-49).
+      const secretsRelated = files.some((f) => /^\.env/.test(f.path));
+      if (!secretsRelated) await preserveFailedWork(error);
+      return { status: "failed", error, usage, branch };
     }
 
     // 5. Validation ladder, executed by the runner (never trusted to the agent). The agent could
@@ -411,7 +544,9 @@ export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<
         data: { ok: r.code === 0, durationMs: Date.now() - startedAt, tail: r.tail.slice(-8000) },
       });
       if (r.code !== 0) {
-        return { status: "failed", error: `validation failed: ${label} (exit ${r.code})`, usage, branch };
+        const error = `validation failed: ${label} (exit ${r.code})`;
+        await preserveFailedWork(error);
+        return { status: "failed", error, usage, branch };
       }
     }
 
