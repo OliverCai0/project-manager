@@ -30,7 +30,7 @@ export default async function EditDocPage({ params }: { params: Promise<{ key: s
       </div>
       <h1 className="mb-6 text-xl font-semibold text-neutral-100">Edit {doc.title}</h1>
       <DocForm
-        action={(prev, fd) => updateDocAction(key, slug, prev, fd)}
+        action={updateDocAction.bind(null, key, slug)}
         defaults={{
           title: doc.title,
           body: doc.body,

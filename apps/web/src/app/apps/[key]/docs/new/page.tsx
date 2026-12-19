@@ -17,7 +17,7 @@ export default async function NewDocPage({ params }: { params: Promise<{ key: st
       </div>
       <h1 className="mb-6 text-xl font-semibold text-neutral-100">Create a document</h1>
       <DocForm
-        action={(prev, fd) => createDocAction(key, prev, fd)}
+        action={createDocAction.bind(null, key)}
         submitLabel="Create document"
         cancelHref={`/apps/${key}/docs`}
         mode="create"
