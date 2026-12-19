@@ -96,11 +96,24 @@ export function agentInvocation(
   };
 }
 
-export function buildPrompt(issue: Issue, comments: { author: string; body: string }[]): string {
+export interface NorthStar {
+  title: string;
+  body: string;
+}
+
+export function buildPrompt(
+  issue: Issue,
+  comments: { author: string; body: string }[],
+  northStar?: NorthStar | null,
+  northStarBudget = 2000,
+): string {
   const prior = comments
     .slice(-10)
     .map((c) => `- **${c.author}**: ${c.body.slice(0, 1500)}`)
     .join("\n");
+  const northStarSection = northStar
+    ? `\n## North star\n${northStar.title}\n\n${northStar.body.slice(0, northStarBudget)}`
+    : "";
   return [
     `You are an autonomous software engineer working on issue **${issue.ref}: ${issue.title}** in the current directory (a fresh git worktree on its own branch).`,
     "",
@@ -110,6 +123,7 @@ export function buildPrompt(issue: Issue, comments: { author: string; body: stri
     "## Acceptance criteria",
     issue.acceptanceCriteria?.trim() ||
       "(none given — infer minimal, testable criteria and state them in your summary)",
+    northStarSection,
     prior ? `\n## Previous comments (including feedback from earlier attempts)\n${prior}` : "",
     "",
     "## Rules",
@@ -156,6 +170,15 @@ export async function preflight(): Promise<string | null> {
 
 export async function claudeAgentStep(ctx: RunContext, dir: string): Promise<AgentStepResult> {
   const comments = await ctx.api.listComments(ctx.issue.ref).catch(() => []);
+  let northStar: NorthStar | null = null;
+  try {
+    const docs = await ctx.api.listDocuments(ctx.issue.appKey, { kind: "north_star", limit: 1 });
+    if (docs.length > 0 && docs[0]) {
+      northStar = { title: docs[0].title, body: docs[0].body };
+    }
+  } catch (err) {
+    ctx.log.warn("Failed to fetch north star document", { error: String(err) });
+  }
 
   // MCP config with the agent's own token lives OUTSIDE the worktree (never committed), 0600.
   const mcpPath = join(ctx.config.workRoot, `.mcp-${ctx.run.id}.json`);
@@ -163,7 +186,7 @@ export async function claudeAgentStep(ctx: RunContext, dir: string): Promise<Age
   const invocation = agentInvocation(ctx.profile);
   const args = [
     "-p",
-    buildPrompt(ctx.issue, comments),
+    buildPrompt(ctx.issue, comments, northStar),
     "--output-format",
     "stream-json",
     "--verbose",

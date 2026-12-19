@@ -155,6 +155,33 @@ describe("stream parsing", () => {
       expect.arrayContaining(["Bash(git push:*)", "Bash(gh:*)", "Bash(curl:*)"]),
     );
   });
+
+  it("includes north star when provided", () => {
+    const northStar = { title: "Vision", body: "Build the best product." };
+    const p = buildPrompt({ ref: "PM-10", title: "Feature" } as Issue, [], northStar);
+    expect(p).toContain("## North star");
+    expect(p).toContain("Vision");
+    expect(p).toContain("Build the best product.");
+  });
+
+  it("omits north star when not provided", () => {
+    const p = buildPrompt({ ref: "PM-10", title: "Feature" } as Issue, [], null);
+    expect(p).not.toContain("## North star");
+  });
+
+  it("truncates north star body to configured budget", () => {
+    const longBody = "Start: " + "x".repeat(3000) + " :End";
+    const northStar = { title: "Vision", body: longBody };
+    const p = buildPrompt(
+      { ref: "PM-10", title: "Feature" } as Issue,
+      [],
+      northStar,
+      1000, // budget
+    );
+    expect(p).toContain("Start:");
+    expect(p).not.toContain(":End");
+    expect(p).toContain("x".repeat(100)); // first part is included
+  });
 });
 
 describe("claude executor (fake claude binary + real git)", () => {
@@ -220,6 +247,8 @@ describe("claude executor (fake claude binary + real git)", () => {
       api: {
         listComments: async () => [],
         addComment: async (_ref: string, input: { body: string }) => issueComments.push(input.body),
+        listDocuments: async () => [],
+        getDocument: async () => ({ body: "", title: "" }) as any,
       } as unknown as RunnerApi,
       signal: new AbortController().signal,
       emit: (e) => events.push(e),

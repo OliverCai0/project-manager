@@ -25,7 +25,7 @@ function slugFrom(file: string): string {
 function docFrom(path: string, kind: DocKind): UpsertDocumentInput {
   const body = readFileSync(path, "utf8");
   const slug = slugFrom(path);
-  return { slug, title: titleFrom(body, slug), kind, body, status: "accepted", tags: ["product"] };
+  return { slug, title: titleFrom(body, slug), kind, body, tags: ["product"] };
 }
 
 /** Collect the product docs to import from `docsDir` (a docs/product directory). */

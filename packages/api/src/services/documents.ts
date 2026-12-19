@@ -6,7 +6,7 @@ import type {
   UpsertDocumentInput,
 } from "@pm/shared";
 import { and, desc, eq, ilike, or, sql } from "drizzle-orm";
-import { conflict, notFound } from "../errors";
+import { ApiError, conflict, notFound } from "../errors";
 import { recordActivity } from "./activity";
 import { getAppByKey } from "./apps";
 
@@ -56,6 +56,11 @@ export async function createDocument(
   appKey: string,
   input: CreateDocumentInput,
 ): Promise<DocumentDto> {
+  // Agents cannot create with status accepted
+  if (input.status === "accepted" && actor.startsWith("agent:")) {
+    throw new ApiError(403, "forbidden", `Agents cannot set document status to accepted`);
+  }
+
   const app = await getAppByKey(db, appKey);
   const existing = await db
     .select({ id: documents.id })
@@ -91,6 +96,16 @@ export async function updateDocument(
   input: UpdateDocumentInput,
 ): Promise<DocumentDto> {
   const current = await getDocument(db, appKey, slug);
+
+  // Agents cannot modify accepted docs
+  if (current.status === "accepted" && actor.startsWith("agent:")) {
+    throw new ApiError(403, "forbidden", `Agents cannot modify accepted documents`);
+  }
+
+  // Agents cannot set status to accepted
+  if (input.status === "accepted" && actor.startsWith("agent:")) {
+    throw new ApiError(403, "forbidden", `Agents cannot set document status to accepted`);
+  }
 
   const changes: Record<string, { from: unknown; to: unknown }> = {};
   for (const [k, v] of Object.entries(input)) {
@@ -139,6 +154,11 @@ export async function upsertDocument(
   appKey: string,
   input: UpsertDocumentInput,
 ): Promise<{ document: DocumentDto; created: boolean }> {
+  // Agents cannot set status to accepted
+  if (input.status === "accepted" && actor.startsWith("agent:")) {
+    throw new ApiError(403, "forbidden", `Agents cannot set document status to accepted`);
+  }
+
   const app = await getAppByKey(db, appKey); // 404 for unknown app regardless of branch
   const existing = await db
     .select({ id: documents.id })

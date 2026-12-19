@@ -55,6 +55,21 @@ export interface Comment {
   createdAt: string;
 }
 
+export interface Document {
+  id: string;
+  appId: string;
+  appKey: string;
+  slug: string;
+  title: string;
+  kind: string;
+  body: string;
+  status: string;
+  tags: string[];
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ActivityEntry {
   id: number;
   actor: string;
@@ -285,6 +300,21 @@ export class PmClient {
     },
   ) {
     return this.req<Run>("POST", `/runs/${runId}/finish`, input);
+  }
+
+  // documents
+  async listDocuments(appKey: string, q: { kind?: string; tag?: string; q?: string; limit?: number } = {}) {
+    const params = new URLSearchParams();
+    if (q.kind) params.set("kind", q.kind);
+    if (q.tag) params.set("tag", q.tag);
+    if (q.q) params.set("q", q.q);
+    if (q.limit) params.set("limit", String(q.limit));
+    const qs = params.size ? `?${params}` : "";
+    return (await this.req<{ documents: Document[] }>("GET", `/apps/${encodeURIComponent(appKey)}/docs${qs}`))
+      .documents;
+  }
+  getDocument(appKey: string, slug: string) {
+    return this.req<Document>("GET", `/apps/${encodeURIComponent(appKey)}/docs/${encodeURIComponent(slug)}`);
   }
 
   // activity
