@@ -19,6 +19,8 @@ export interface RunnerOptions {
   maxIterations?: number;
   /** Returns a reason not to claim (e.g. low memory), or null. Defaults to a memory check. */
   resourceCheck?: () => Promise<string | null>;
+  /** Returns a reason not to claim when too many agent PRs are already open (PM-45), or null. */
+  openPrCheck?: () => Promise<string | null>;
 }
 
 export interface RunnerStats {
@@ -59,11 +61,13 @@ export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
       if (!paused && inFlight.size < config.maxConcurrent) {
         const resourceCheck = opts.resourceCheck ?? (() => memoryProblem(config.minAvailableGb));
         const problem =
-          (await resourceCheck()) ?? (opts.executor.preflight ? await opts.executor.preflight() : null);
+          (await resourceCheck()) ??
+          (opts.openPrCheck ? await opts.openPrCheck() : null) ??
+          (opts.executor.preflight ? await opts.executor.preflight() : null);
         if (problem) {
           healthy = false;
-          if (problem !== lastProblem) log.warn("executor not ready; not claiming", { problem });
-        } else if (lastProblem) log.info("executor ready again");
+          if (problem !== lastProblem) log.warn("not claiming new work", { problem });
+        } else if (lastProblem) log.info("claiming again");
         lastProblem = problem;
       }
 

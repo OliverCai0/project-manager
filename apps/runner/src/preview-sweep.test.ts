@@ -1,0 +1,190 @@
+import { describe, expect, it } from "vitest";
+import {
+  type GitHubClient,
+  type OpenPr,
+  openAgentPrGate,
+  PREVIEW_STATUS_CONTEXT,
+  type PreviewDeployment,
+  sweepPreviews,
+  type VercelClient,
+} from "./preview-sweep";
+import type { Logger } from "./types";
+
+const NOW = 1_766_000_000_000;
+const HOUR = 60 * 60 * 1000;
+
+const quiet: Logger = { info: () => {}, warn: () => {}, error: () => {} };
+
+const deployment = (over: Partial<PreviewDeployment>): PreviewDeployment => ({
+  id: "dpl_x",
+  url: "project-abc.vercel.app",
+  state: "READY",
+  target: "preview",
+  branch: "agent/pm-1-aaaa",
+  sha: "sha-1",
+  createdAt: NOW - 2 * HOUR,
+  ...over,
+});
+
+function fakeVercel(deployments: PreviewDeployment[]): VercelClient & { deleted: string[] } {
+  const deleted: string[] = [];
+  return {
+    deleted,
+    listDeployments: async () => deployments,
+    deleteDeployment: async (d) => {
+      deleted.push(d.id);
+    },
+  };
+}
+
+interface SetStatus {
+  sha: string;
+  state: string;
+  context: string;
+  description: string;
+  targetUrl?: string;
+}
+
+function fakeGithub(
+  prs: OpenPr[],
+  existingStatuses: Record<string, string> = {},
+): GitHubClient & { statuses: SetStatus[] } {
+  const statuses: SetStatus[] = [];
+  return {
+    statuses,
+    listOpenPrs: async () => prs,
+    getStatus: async (sha, context) =>
+      context === PREVIEW_STATUS_CONTEXT ? (existingStatuses[sha] ?? null) : null,
+    setCommitStatus: async (opts) => {
+      statuses.push(opts);
+    },
+  };
+}
+
+describe("sweepPreviews", () => {
+  it("deletes only previews whose branch has no open PR and that are older than the minimum age", async () => {
+    const openPr: OpenPr = { number: 30, branch: "agent/pm-50-bbbb", headSha: "sha-open" };
+    const stale = deployment({ id: "dpl_stale", branch: "agent/pm-40-merged" });
+    const noBranch = deployment({ id: "dpl_nobranch", branch: null });
+    const young = deployment({ id: "dpl_young", branch: "agent/pm-41-closed", createdAt: NOW - HOUR / 2 });
+    const hasPr = deployment({ id: "dpl_open", branch: openPr.branch, sha: "sha-open" });
+    const vercel = fakeVercel([stale, noBranch, young, hasPr]);
+    const github = fakeGithub([openPr]);
+
+    const result = await sweepPreviews({ vercel, github, log: quiet, now: NOW });
+
+    expect(vercel.deleted.sort()).toEqual(["dpl_nobranch", "dpl_stale"]);
+    expect(result.deleted.map((d) => d.id).sort()).toEqual(["dpl_nobranch", "dpl_stale"]);
+  });
+
+  it("never deletes production deployments or deployments with an unknown target", async () => {
+    const production = deployment({
+      id: "dpl_prod",
+      target: "production",
+      branch: "main",
+      createdAt: NOW - 100 * HOUR,
+    });
+    const unknown = deployment({ id: "dpl_unknown", target: null, branch: "agent/pm-9-gone" });
+    const vercel = fakeVercel([production, unknown]);
+
+    const result = await sweepPreviews({ vercel, github: fakeGithub([]), log: quiet, now: NOW });
+
+    expect(vercel.deleted).toEqual([]);
+    expect(result.deleted).toEqual([]);
+  });
+
+  it("logs what it deleted", async () => {
+    const logged: { msg: string; data?: Record<string, unknown> }[] = [];
+    const log: Logger = { ...quiet, info: (msg, data) => logged.push({ msg, data }) };
+    const vercel = fakeVercel([deployment({ id: "dpl_gone", url: "gone.vercel.app" })]);
+
+    await sweepPreviews({ vercel, github: fakeGithub([]), log, now: NOW });
+
+    const line = logged.find((l) => l.msg === "deleted stale preview deployment");
+    expect(line?.data).toMatchObject({ url: "gone.vercel.app", branch: "agent/pm-1-aaaa" });
+  });
+
+  it("posts a failing 'Preview critical tests' status when the PR head's latest preview errored", async () => {
+    const pr: OpenPr = { number: 26, branch: "agent/pm-45-cccc", headSha: "sha-err" };
+    const errored = deployment({
+      id: "dpl_err",
+      branch: pr.branch,
+      sha: pr.headSha,
+      state: "ERROR",
+      createdAt: NOW - 10 * 60_000,
+      errorMessage: "Resource provisioning failed",
+      inspectorUrl: "https://vercel.com/acme/project/dpl_err",
+    });
+    const github = fakeGithub([pr]);
+
+    const result = await sweepPreviews({ vercel: fakeVercel([errored]), github, log: quiet, now: NOW });
+
+    expect(github.statuses).toEqual([
+      {
+        sha: "sha-err",
+        state: "failure",
+        context: "Preview critical tests",
+        description: "Preview deployment errored: Resource provisioning failed",
+        targetUrl: "https://vercel.com/acme/project/dpl_err",
+      },
+    ]);
+    expect(result.statuses).toEqual([
+      { prNumber: 26, sha: "sha-err", description: expect.stringContaining("provisioning failed") },
+    ]);
+    // the errored preview still has an open PR, so it is not deleted
+    expect(result.deleted).toEqual([]);
+  });
+
+  it("does not post when a newer deployment for the head succeeded or the status is already settled", async () => {
+    const prRetried: OpenPr = { number: 27, branch: "b-retried", headSha: "sha-retried" };
+    const prReported: OpenPr = { number: 28, branch: "b-reported", headSha: "sha-reported" };
+    const github = fakeGithub([prRetried, prReported], { "sha-reported": "failure" });
+    const vercel = fakeVercel([
+      deployment({
+        id: "d1",
+        branch: "b-retried",
+        sha: "sha-retried",
+        state: "ERROR",
+        createdAt: NOW - HOUR,
+      }),
+      deployment({
+        id: "d2",
+        branch: "b-retried",
+        sha: "sha-retried",
+        state: "READY",
+        createdAt: NOW - 1000,
+      }),
+      deployment({
+        id: "d3",
+        branch: "b-reported",
+        sha: "sha-reported",
+        state: "ERROR",
+        createdAt: NOW - 1000,
+      }),
+    ]);
+
+    const result = await sweepPreviews({ vercel, github, log: quiet, now: NOW });
+
+    expect(github.statuses).toEqual([]);
+    expect(result.statuses).toEqual([]);
+  });
+});
+
+describe("openAgentPrGate", () => {
+  it("blocks at or above the cap, allows below, and fails open on errors", async () => {
+    let n = 4;
+    const gate = openAgentPrGate({ max: 4, count: async () => n, log: quiet });
+    expect(await gate()).toContain("4 open agent PRs ≥ cap 4");
+    n = 3;
+    expect(await gate()).toBeNull();
+
+    const broken = openAgentPrGate({
+      max: 4,
+      count: async () => {
+        throw new Error("gh exploded");
+      },
+      log: quiet,
+    });
+    expect(await broken()).toBeNull();
+  });
+});

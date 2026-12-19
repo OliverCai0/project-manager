@@ -30,6 +30,14 @@ export interface RunnerConfig {
    * checks). Off by default; reviewer approval is always required.
    */
   autoMerge: boolean;
+  /** Don't claim new work while this many (or more) agent PRs are open (PM-45). 0 disables. */
+  maxOpenPrs: number;
+  /** How often to sweep stale Vercel preview deployments (PM-45). 0 disables the sweep. */
+  previewSweepIntervalMs: number;
+  /** Vercel project whose previews are swept. Empty disables the sweep. */
+  vercelProject: string;
+  /** Vercel team id/slug, if the project lives in a team scope. */
+  vercelTeam: string;
   version: string;
 }
 
@@ -47,7 +55,8 @@ function readSecretFile(path: string): string {
  * Config comes from env vars (set them in the launchd plist or your shell):
  *   PM_API_URL, PM_RUNNER_TOKEN or PM_RUNNER_TOKEN_FILE (default ~/.config/project-manager/runner.token),
  *   PM_RUNNER_NAME, PM_APP_KEYS (comma list), PM_REPOS ("PM=/path/to/repo,OTHER=/path"),
- *   PM_WORK_ROOT, PM_MAX_CONCURRENT, PM_POLL_INTERVAL_MS, PM_AGENT, PM_EXECUTOR, PM_AUTO_MERGE
+ *   PM_WORK_ROOT, PM_MAX_CONCURRENT, PM_POLL_INTERVAL_MS, PM_AGENT, PM_EXECUTOR, PM_AUTO_MERGE,
+ *   PM_MAX_OPEN_PRS, PM_PREVIEW_SWEEP_INTERVAL_MS, PM_VERCEL_PROJECT, PM_VERCEL_TEAM
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   const tokenFile = env.PM_RUNNER_TOKEN_FILE ?? join(CONFIG_DIR, "runner.token");
@@ -84,6 +93,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     heartbeatIntervalMs: 30_000,
     executor: env.PM_EXECUTOR ?? "noop",
     autoMerge: env.PM_AUTO_MERGE === "true",
+    maxOpenPrs: Math.max(0, Number(env.PM_MAX_OPEN_PRS ?? 4) || 0),
+    previewSweepIntervalMs: Math.max(0, Number(env.PM_PREVIEW_SWEEP_INTERVAL_MS ?? 15 * 60_000) || 0),
+    vercelProject: env.PM_VERCEL_PROJECT ?? "project-manager",
+    vercelTeam: env.PM_VERCEL_TEAM ?? "",
     version: "0.1.0",
   };
   return cfg;

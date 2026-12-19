@@ -1,0 +1,149 @@
+/**
+ * Real clients behind the PM-45 preview sweep: Vercel REST API (using the Vercel CLI's stored
+ * auth, so no new secret is provisioned) and GitHub via the `gh` CLI (same auth the pipeline
+ * already uses to open PRs). Both are thin and untested; all decision logic lives in
+ * preview-sweep.ts against the fake-able interfaces.
+ */
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { GitHubClient, OpenPr, PreviewDeployment, VercelClient } from "./preview-sweep";
+import { run } from "./workspace/exec";
+
+/**
+ * Resolve a Vercel API token: VERCEL_TOKEN env var, else the Vercel CLI's auth.json (the Mac
+ * runner is already `vercel login`-ed). The token is returned, never logged.
+ */
+export function resolveVercelToken(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.VERCEL_TOKEN) return env.VERCEL_TOKEN;
+  const candidates = [
+    join(homedir(), "Library", "Application Support", "com.vercel.cli", "auth.json"),
+    join(homedir(), ".local", "share", "com.vercel.cli", "auth.json"),
+    join(homedir(), ".config", "com.vercel.cli", "auth.json"),
+    join(homedir(), ".vercel", "auth.json"),
+  ];
+  for (const path of candidates) {
+    try {
+      const parsed = JSON.parse(readFileSync(path, "utf8")) as { token?: string };
+      if (parsed.token) return parsed.token;
+    } catch {
+      // try the next location
+    }
+  }
+  return "";
+}
+
+interface VercelListedDeployment {
+  uid: string;
+  url?: string;
+  state?: string;
+  readyState?: string;
+  target?: string | null;
+  created?: number;
+  createdAt?: number;
+  inspectorUrl?: string;
+  meta?: { githubCommitRef?: string; githubCommitSha?: string };
+}
+
+export function vercelRestClient(opts: {
+  project: string;
+  team?: string;
+  token?: string;
+  baseUrl?: string;
+}): VercelClient {
+  const token = opts.token ?? resolveVercelToken();
+  const baseUrl = (opts.baseUrl ?? "https://api.vercel.com").replace(/\/$/, "");
+  const teamQs = opts.team ? `&teamId=${encodeURIComponent(opts.team)}` : "";
+
+  const call = async (method: "GET" | "DELETE", path: string): Promise<unknown> => {
+    if (!token) throw new Error("no Vercel token (VERCEL_TOKEN or the Vercel CLI's auth.json)");
+    const res = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      throw new Error(`vercel ${method} ${path.split("?")[0]} → ${res.status}: ${body.slice(0, 300)}`);
+    }
+    return res.json();
+  };
+
+  return {
+    async listDeployments(): Promise<PreviewDeployment[]> {
+      const body = (await call(
+        "GET",
+        `/v6/deployments?app=${encodeURIComponent(opts.project)}&limit=100${teamQs}`,
+      )) as { deployments?: VercelListedDeployment[] };
+      const deployments = (body.deployments ?? []).map(
+        (d): PreviewDeployment => ({
+          id: d.uid,
+          url: d.url ?? "",
+          state: d.state ?? d.readyState ?? "UNKNOWN",
+          target: d.target ?? null,
+          branch: d.meta?.githubCommitRef ?? null,
+          sha: d.meta?.githubCommitSha ?? null,
+          createdAt: d.createdAt ?? d.created ?? 0,
+          inspectorUrl: d.inspectorUrl,
+        }),
+      );
+      // The list endpoint omits the error message; fetch it for errored previews so the failing
+      // commit status can say why (best-effort — the sweep works without it).
+      for (const d of deployments) {
+        if (d.state !== "ERROR" || d.target !== "preview") continue;
+        try {
+          const detail = (await call("GET", `/v13/deployments/${d.id}?${teamQs.slice(1)}`)) as {
+            errorMessage?: string;
+          };
+          if (detail.errorMessage) d.errorMessage = detail.errorMessage;
+        } catch {
+          // keep the generic description
+        }
+      }
+      return deployments;
+    },
+    async deleteDeployment(d): Promise<void> {
+      await call("DELETE", `/v13/deployments/${d.id}?${teamQs.slice(1)}`);
+    },
+  };
+}
+
+/** GitHub via the `gh` CLI, run inside a checkout of the repo (same auth the pipeline uses). */
+export function ghCliGitHubClient(dir: string): GitHubClient {
+  return {
+    async listOpenPrs(): Promise<OpenPr[]> {
+      const out = await run(
+        "gh",
+        ["pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,headRefOid"],
+        dir,
+      );
+      const rows = JSON.parse(out || "[]") as { number: number; headRefName: string; headRefOid: string }[];
+      return rows.map((r) => ({ number: r.number, branch: r.headRefName, headSha: r.headRefOid }));
+    },
+    async getStatus(sha, context): Promise<string | null> {
+      // Combined status: the newest status per context.
+      const out = await run("gh", ["api", `repos/{owner}/{repo}/commits/${sha}/status`], dir);
+      const body = JSON.parse(out) as { statuses?: { context: string; state: string }[] };
+      return body.statuses?.find((s) => s.context === context)?.state ?? null;
+    },
+    async setCommitStatus(opts): Promise<void> {
+      const args = [
+        "api",
+        `repos/{owner}/{repo}/statuses/${opts.sha}`,
+        "-f",
+        `state=${opts.state}`,
+        "-f",
+        `context=${opts.context}`,
+        "-f",
+        `description=${opts.description.slice(0, 140)}`,
+      ];
+      if (opts.targetUrl) args.push("-f", `target_url=${opts.targetUrl}`);
+      await run("gh", args, dir);
+    },
+  };
+}
+
+/** Open PRs created by the runner pipeline (its branches are always `agent/…`). */
+export function countOpenAgentPrs(github: GitHubClient): () => Promise<number> {
+  return async () => (await github.listOpenPrs()).filter((pr) => pr.branch.startsWith("agent/")).length;
+}

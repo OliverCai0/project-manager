@@ -5,6 +5,8 @@
 import { PmClient } from "@pm/sdk";
 import { loadConfig, validateConfig } from "./config";
 import { noopExecutor } from "./executors/noop";
+import { countOpenAgentPrs, ghCliGitHubClient, vercelRestClient } from "./preview-clients";
+import { openAgentPrGate, runPreviewSweepLoop, sweepPreviews } from "./preview-sweep";
 import { runRunner } from "./runner";
 import type { Executor, Logger } from "./types";
 
@@ -47,7 +49,38 @@ async function main() {
       controller.abort();
     });
   }
-  await runRunner({ config, api, executor, log, signal: controller.signal });
+
+  // PM-45: gh runs in a checkout of the repo; fall back to this checkout (the runner itself
+  // lives in the repo it manages).
+  const repoDir = config.repos[config.appKeys[0] ?? ""] ?? process.cwd();
+  const github = ghCliGitHubClient(repoDir);
+
+  // Periodic sweep of stale preview deployments (frees their Neon branches) + failing status
+  // for errored previews of open PRs.
+  if (config.previewSweepIntervalMs > 0 && config.vercelProject) {
+    const vercel = vercelRestClient({
+      project: config.vercelProject,
+      team: config.vercelTeam || undefined,
+    });
+    log.info("preview sweep enabled", {
+      project: config.vercelProject,
+      intervalMs: config.previewSweepIntervalMs,
+    });
+    void runPreviewSweepLoop({
+      intervalMs: config.previewSweepIntervalMs,
+      signal: controller.signal,
+      log,
+      sweep: () => sweepPreviews({ vercel, github, log }),
+    });
+  }
+
+  // Don't claim new work while the review backlog holds preview/Neon capacity.
+  const openPrCheck =
+    config.maxOpenPrs > 0
+      ? openAgentPrGate({ max: config.maxOpenPrs, count: countOpenAgentPrs(github), log })
+      : undefined;
+
+  await runRunner({ config, api, executor, log, signal: controller.signal, openPrCheck });
   process.exit(0);
 }
 
