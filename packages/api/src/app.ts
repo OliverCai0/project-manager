@@ -255,6 +255,11 @@ export function createApi(opts: CreateApiOptions) {
 
   app.patch("/issues/:ref", write, async (c) => {
     const input = parse(UpdateIssueInput, await jsonBody(c));
+    // Resetting attemptCount (e.g. when manually unblocking an issue) is admin/owner-only (PM-46);
+    // every other field just needs write.
+    if (input.attemptCount !== undefined && !hasScope(c.get("principal"), "admin")) {
+      throw new ApiError(403, "forbidden", "Missing scope: admin (resetting attemptCount is admin-only)");
+    }
     return c.json(await updateIssue(opts.getDb(), c.get("principal").id, c.req.param("ref"), input));
   });
 

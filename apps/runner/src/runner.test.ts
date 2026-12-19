@@ -262,6 +262,81 @@ describe("runner loop (fake API)", () => {
     );
   });
 
+  it("backs off claiming after an infra cancellation, re-checks memory, and resumes once healthy (PM-46)", async () => {
+    vi.useFakeTimers();
+    const claimTimestamps: number[] = [];
+    let claims = 0;
+    const api = fakeApi({
+      claimRun: vi.fn(async () => {
+        claimTimestamps.push(Date.now());
+        claims++;
+        if (claims > 2) return { run: null, issue: null, paused: false };
+        return { run: fakeRun(`r${claims}`), issue: fakeIssue(`T-${claims}`), paused: false };
+      }) as never,
+    });
+    let executorCalls = 0;
+    const executor: Executor = async () => {
+      executorCalls++;
+      return executorCalls === 1
+        ? { status: "cancelled", error: "agent error: API Error: Connection closed mid-response" }
+        : { status: "succeeded" };
+    };
+    const resourceCheckTimestamps: number[] = [];
+    const done = runRunner({
+      config: config(),
+      api,
+      executor,
+      log: quiet,
+      signal: new AbortController().signal,
+      maxIterations: 40,
+      infraBackoffMs: { base: 20, max: 100 },
+      resourceCheck: async () => {
+        resourceCheckTimestamps.push(Date.now());
+        return null;
+      },
+    });
+    await vi.runAllTimersAsync();
+    const stats = await done;
+    vi.useRealTimers();
+
+    expect(stats.finished).toMatchObject({ cancelled: 1, succeeded: 1 });
+    expect(stats.consecutiveInfraCancels).toBe(0); // reset once a run succeeds again
+    expect(claimTimestamps.length).toBeGreaterThanOrEqual(2);
+    // The second claim only happens once the backoff window (base 20ms, ±20% jitter) has elapsed.
+    const [first, second] = claimTimestamps;
+    if (first === undefined || second === undefined) throw new Error("expected two claim timestamps");
+    expect(second - first).toBeGreaterThanOrEqual(15);
+    // Memory (PM-31) is re-checked on the iteration where the backoff elapses, not skipped.
+    expect(resourceCheckTimestamps.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("does not back off after a non-infra cancellation (e.g. lost lease, shutdown)", async () => {
+    vi.useFakeTimers();
+    let claimed = false;
+    const api = fakeApi({
+      claimRun: vi.fn(async () => {
+        if (claimed) return { run: null, issue: null, paused: false };
+        claimed = true;
+        return { run: fakeRun("r1"), issue: fakeIssue("T-1"), paused: false };
+      }) as never,
+    });
+    const executor: Executor = async () => ({ status: "cancelled", error: "aborting run: lease lost" });
+    const done = runRunner({
+      config: config(),
+      api,
+      executor,
+      log: quiet,
+      signal: new AbortController().signal,
+      maxIterations: 3,
+      infraBackoffMs: { base: 20, max: 100 },
+    });
+    await vi.runAllTimersAsync();
+    const stats = await done;
+    vi.useRealTimers();
+    expect(stats.finished).toEqual({ cancelled: 1 });
+    expect(stats.consecutiveInfraCancels).toBe(0);
+  });
+
   it("shutdown cancels in-flight runs and stops", async () => {
     const shutdown = new AbortController();
     const api = fakeApi({

@@ -20,6 +20,7 @@ import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 import type { RunUsage } from "@pm/sdk";
 import { sleep } from "../backoff";
+import { isInfraError } from "../outcome";
 import { RESOURCE_LIMIT_ENV } from "../resources";
 import type { ExecutionResult, RunContext } from "../types";
 import { exec, run, sanitizedEnv } from "./exec";
@@ -343,7 +344,13 @@ export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<
     // 2. Agent does the work.
     const agent = await deps.agent(ctx, dir);
     usage = agent.usage;
-    if (!agent.ok) return { status: "failed", error: agent.error ?? "agent reported failure", usage, branch };
+    if (!agent.ok) {
+      const error = agent.error ?? "agent reported failure";
+      // Transport errors, auth errors, rate/usage limits and stalls/timeouts are infrastructure
+      // problems, not the agent's fault: cancel the run instead of failing it so the issue's
+      // attempt count is untouched (PM-46).
+      return { status: isInfraError(error) ? "cancelled" : "failed", error, usage, branch };
+    }
 
     // 3. Commit anything the agent left uncommitted.
     await run("git", ["add", "-A"], dir);
