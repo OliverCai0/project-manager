@@ -32,6 +32,11 @@ const RISKY_PATHS: { re: RegExp; reason: string }[] = [
   { re: /^\.github\//, reason: "touches CI / repo configuration (.github)" },
   { re: /^\.githooks\//, reason: "touches git hooks" },
   {
+    // The code that decides what agents may merge must never approve changes to itself.
+    re: /^apps\/runner\/src\/(workspace\/|executors\/|resources\.ts$|supervisor\.ts$|runner\.ts$|config\.ts$)|^packages\/api\/src\/services\/runs\.ts$/,
+    reason: "changes runner safety / merge-gate code",
+  },
+  {
     re: /auth|principal|credential|secret|token/i,
     reason: "touches auth / credential handling code",
   },
