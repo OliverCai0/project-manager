@@ -1,4 +1,4 @@
-import { ISSUE_STATES, RISK_LEVELS, RUN_STATUSES, TRUST_LEVELS } from "@pm/shared";
+import { DOC_KINDS, DOC_STATUSES, ISSUE_STATES, RISK_LEVELS, RUN_STATUSES, TRUST_LEVELS } from "@pm/shared";
 import { sql } from "drizzle-orm";
 import {
   bigserial,
@@ -19,6 +19,8 @@ export const issueState = pgEnum("issue_state", ISSUE_STATES);
 export const riskLevel = pgEnum("risk_level", RISK_LEVELS);
 export const trustLevel = pgEnum("trust_level", TRUST_LEVELS);
 export const runStatus = pgEnum("run_status", RUN_STATUSES);
+export const docKind = pgEnum("doc_kind", DOC_KINDS);
+export const docStatus = pgEnum("doc_status", DOC_STATUSES);
 
 const timestamps = {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -207,6 +209,47 @@ export const runEvents = pgTable(
   (t) => [index("run_events_run_idx").on(t.runId, t.id)],
 );
 
+/** Versioned document per app (north-star, designs, specs, ADRs): one source of truth for humans and agents. */
+export const documents = pgTable(
+  "documents",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    appId: uuid("app_id")
+      .notNull()
+      .references(() => apps.id, { onDelete: "cascade" }),
+    slug: text("slug").notNull(),
+    title: text("title").notNull(),
+    kind: docKind("kind").notNull().default("note"),
+    body: text("body").notNull(),
+    status: docStatus("status").notNull().default("draft"),
+    tags: text("tags").array().notNull().default(sql`'{}'::text[]`),
+    /** Principal that wrote the current body, e.g. "user:owner" or "agent:planner". */
+    updatedBy: text("updated_by").notNull(),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex("documents_app_slug_uq").on(t.appId, t.slug),
+    index("documents_app_kind_idx").on(t.appId, t.kind),
+  ],
+);
+
+/** Every update keeps the superseded title/body and who authored it. */
+export const documentRevisions = pgTable(
+  "document_revisions",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    documentId: uuid("document_id")
+      .notNull()
+      .references(() => documents.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    /** Principal that authored this (now superseded) version. */
+    author: text("author").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("document_revisions_doc_idx").on(t.documentId, t.id)],
+);
+
 /** Global key/value settings (e.g. "runners.paused"). */
 export const settings = pgTable("settings", {
   key: text("key").primaryKey(),
@@ -223,3 +266,5 @@ export type ApiToken = typeof apiTokens.$inferSelect;
 export type Runner = typeof runners.$inferSelect;
 export type Run = typeof runs.$inferSelect;
 export type RunEvent = typeof runEvents.$inferSelect;
+export type Document = typeof documents.$inferSelect;
+export type DocumentRevision = typeof documentRevisions.$inferSelect;

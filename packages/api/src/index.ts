@@ -5,6 +5,15 @@ export { hasScope, type Principal } from "./principal";
 export { listIssueActivity } from "./services/activity";
 export { getAppByKey, listApps } from "./services/apps";
 export {
+  createDocument,
+  type DocumentDto,
+  getDocument,
+  listDocuments,
+  listRevisions,
+  updateDocument,
+  upsertDocument,
+} from "./services/documents";
+export {
   addComment,
   createIssue,
   type IssueDto,

@@ -10,16 +10,19 @@ import {
   CreateAppInput,
   CreateCommentInput,
   CreateIssueInput,
+  DocKind,
   IssueState,
   RiskLevel,
   type TokenScope,
   UpdateIssueInput,
+  UpsertDocumentInput,
 } from "@pm/shared";
 import { z } from "zod";
 import { ApiError, fromZod } from "./errors";
 import { hasScope, type Principal } from "./principal";
 import { listIssueActivity } from "./services/activity";
 import { createApp, getAppByKey, listApps } from "./services/apps";
+import { getDocument, listDocuments, listRevisions, upsertDocument } from "./services/documents";
 import {
   addComment,
   addDependency,
@@ -63,6 +66,8 @@ export function createMcpServer(db: Db, principal: Principal): McpServer {
         "do the work → add_comment with evidence (PR link, tests run) → update_issue(state=in_review).",
         "States: backlog, todo, in_progress, in_review, blocked, done, cancelled.",
         "Priority: 0 none, 1 urgent, 2 high, 3 medium, 4 low.",
+        "Documents (list_docs / get_doc / upsert_doc) hold each app's north-star, designs, specs and ADRs —",
+        "read them before planning work; every save keeps the previous version as a revision.",
         "Every write is attributed to your token's principal and recorded in the activity log.",
       ].join("\n"),
     },
@@ -113,6 +118,54 @@ export function createMcpServer(db: Db, principal: Principal): McpServer {
       annotations: write,
     },
     run("write", async (args: unknown) => createApp(db, principal.id, CreateAppInput.parse(args))),
+  );
+
+  // ---------- documents ----------
+  server.registerTool(
+    "list_docs",
+    {
+      description:
+        "List an app's documents (north_star, design, spec, adr, note), optionally filtered by kind, tag or a text query.",
+      inputSchema: {
+        appKey,
+        kind: DocKind.optional(),
+        tag: z.string().optional(),
+        q: z.string().optional().describe("Case-insensitive substring match on slug, title and body"),
+        limit: z.number().int().min(1).max(200).optional(),
+      },
+      annotations: readOnly,
+    },
+    run("read", async (a: { appKey: string; kind?: DocKind; tag?: string; q?: string; limit?: number }) =>
+      listDocuments(db, a.appKey, { kind: a.kind, tag: a.tag, q: a.q, limit: a.limit ?? 50 }),
+    ),
+  );
+
+  server.registerTool(
+    "get_doc",
+    {
+      description: "Get one document by app key and slug, including its full markdown body.",
+      inputSchema: { appKey, slug: z.string().describe('Document slug, e.g. "vision"') },
+      annotations: readOnly,
+    },
+    run("read", async ({ appKey, slug }: { appKey: string; slug: string }) => {
+      const doc = await getDocument(db, appKey, slug);
+      const revisions = await listRevisions(db, appKey, slug);
+      return { ...doc, revisionCount: revisions.length };
+    }),
+  );
+
+  server.registerTool(
+    "upsert_doc",
+    {
+      description:
+        "Create or update a document by slug. Updates keep the previous version as a revision; the write is attributed to your principal.",
+      inputSchema: { appKey, ...UpsertDocumentInput.shape },
+      annotations: write,
+    },
+    run("write", async (args: { appKey: string } & Record<string, unknown>) => {
+      const { appKey: key, ...rest } = args;
+      return upsertDocument(db, principal.id, key, UpsertDocumentInput.parse(rest));
+    }),
   );
 
   // ---------- issues ----------

@@ -5,8 +5,10 @@ import {
   ClaimRunInput,
   CreateAppInput,
   CreateCommentInput,
+  CreateDocumentInput,
   CreateIssueInput,
   FinishRunInput,
+  ListDocumentsQuery,
   ListIssuesQuery,
   RunHeartbeatInput,
   RunnerHeartbeatInput,
@@ -14,6 +16,7 @@ import {
   SetPauseInput,
   type TokenScope,
   UpdateAppInput,
+  UpdateDocumentInput,
   UpdateIssueInput,
 } from "@pm/shared";
 import { and, eq, isNull } from "drizzle-orm";
@@ -30,6 +33,13 @@ import {
   listApps,
   updateApp,
 } from "./services/apps";
+import {
+  createDocument,
+  getDocument,
+  listDocuments,
+  listRevisions,
+  updateDocument,
+} from "./services/documents";
 import {
   addComment,
   addDependency,
@@ -168,6 +178,38 @@ export function createApi(opts: CreateApiOptions) {
     const input = parse(UpdateAppInput, await jsonBody(c));
     return c.json(await updateApp(opts.getDb(), c.get("principal").id, c.req.param("key"), input));
   });
+
+  // ---- documents ----
+  app.get("/apps/:key/docs", read, async (c) => {
+    const q = parse(ListDocumentsQuery, c.req.query());
+    return c.json({ documents: await listDocuments(opts.getDb(), c.req.param("key"), q) });
+  });
+
+  app.post("/apps/:key/docs", write, async (c) => {
+    const input = parse(CreateDocumentInput, await jsonBody(c));
+    return c.json(await createDocument(opts.getDb(), c.get("principal").id, c.req.param("key"), input), 201);
+  });
+
+  app.get("/apps/:key/docs/:slug", read, async (c) =>
+    c.json(await getDocument(opts.getDb(), c.req.param("key"), c.req.param("slug"))),
+  );
+
+  app.patch("/apps/:key/docs/:slug", write, async (c) => {
+    const input = parse(UpdateDocumentInput, await jsonBody(c));
+    return c.json(
+      await updateDocument(
+        opts.getDb(),
+        c.get("principal").id,
+        c.req.param("key"),
+        c.req.param("slug"),
+        input,
+      ),
+    );
+  });
+
+  app.get("/apps/:key/docs/:slug/revisions", read, async (c) =>
+    c.json({ revisions: await listRevisions(opts.getDb(), c.req.param("key"), c.req.param("slug")) }),
+  );
 
   // ---- issues ----
   app.get("/apps/:key/issues", read, async (c) => {
