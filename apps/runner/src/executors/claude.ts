@@ -76,16 +76,22 @@ export const DISALLOWED_TOOLS = [
 /**
  * Model / timeout / tool policy for the agent step (PM-38): the claim-time profile wins,
  * PM_CLAUDE_MODEL / PM_AGENT_TIMEOUT_MS env vars are the fallback, then built-in defaults.
+ *
+ * Two independent timeouts (PM-46): `timeoutMs` is a generous hard wall-clock cap (the fixed
+ * 60-min timeout used to kill agents that were merely slow between trivial tool calls, not
+ * actually stuck); `stallMs` kills the agent only once it goes silent — no stream event at all —
+ * for `PM_AGENT_STALL_MINUTES` (default 15).
  */
 export function agentInvocation(
   profile?: ResolvedAgentProfile | null,
   env: NodeJS.ProcessEnv = process.env,
-): { model: string | undefined; timeoutMs: number; disallowedTools: string[] } {
+): { model: string | undefined; timeoutMs: number; stallMs: number; disallowedTools: string[] } {
   return {
     model: profile?.model ?? env.PM_CLAUDE_MODEL,
     timeoutMs: profile?.maxAgentMinutes
       ? profile.maxAgentMinutes * 60_000
-      : Number(env.PM_AGENT_TIMEOUT_MS ?? 60 * 60_000),
+      : Number(env.PM_AGENT_TIMEOUT_MS ?? 120 * 60_000),
+    stallMs: Number(env.PM_AGENT_STALL_MINUTES ?? 15) * 60_000,
     disallowedTools: [...DISALLOWED_TOOLS, ...(profile?.extraDisallowedTools ?? [])],
   };
 }
@@ -194,6 +200,7 @@ export async function claudeAgentStep(ctx: RunContext, dir: string): Promise<Age
       env: claudeEnv({ PM_ISSUE_REF: ctx.issue.ref }),
       signal: ctx.signal,
       timeoutMs: invocation.timeoutMs,
+      stallMs: invocation.stallMs,
       onLine: (line, stream) => {
         if (stream === "stderr") {
           if (line.trim()) ctx.emit({ type: "log", message: line.slice(0, 1000) });
@@ -208,11 +215,14 @@ export async function claudeAgentStep(ctx: RunContext, dir: string): Promise<Age
       return { ok: false, summary: "", error: `refusing to use API key source "${state.apiKeySource}"` };
     }
     if (!result) {
-      return {
-        ok: false,
-        summary: "",
-        error: `claude exited ${r.code} without a result: ${r.tail.slice(-500)}`,
-      };
+      const minutes = (ms: number) => Math.round(ms / 60_000);
+      const error =
+        r.timedOut === "stall"
+          ? `claude stalled: no output for ${minutes(invocation.stallMs)}m (exited ${r.code})`
+          : r.timedOut === "hard-cap"
+            ? `claude exceeded its ${minutes(invocation.timeoutMs)}m hard cap (exited ${r.code})`
+            : `claude exited ${r.code} without a result: ${r.tail.slice(-500)}`;
+      return { ok: false, summary: "", error };
     }
     if (result.isError) {
       return {

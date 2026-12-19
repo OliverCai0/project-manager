@@ -232,6 +232,38 @@ describe("pipeline", () => {
     expect(r).toMatchObject({ status: "failed", error: "stuck" });
   });
 
+  it("cancels (instead of failing) when the agent step reports an infrastructure error (PM-46)", async () => {
+    const infra = await runPipeline(
+      ctx(),
+      deps({
+        agent: async () => ({
+          ok: false,
+          summary: "",
+          error: "agent error: API Error: Connection closed mid-response",
+        }),
+      }),
+    );
+    expect(infra).toMatchObject({
+      status: "cancelled",
+      error: "agent error: API Error: Connection closed mid-response",
+    });
+
+    const stalled = await runPipeline(
+      ctx(),
+      deps({
+        agent: async () => ({ ok: false, summary: "", error: "claude exited 143 without a result: " }),
+      }),
+    );
+    expect(stalled.status).toBe("cancelled");
+
+    // Reviewer rejections and validation failures are still genuine agent failures (unaffected).
+    const r = await runPipeline(
+      ctx(),
+      deps({ agent: async () => ({ ok: false, summary: "", error: "validation failed: pnpm validate" }) }),
+    );
+    expect(r.status).toBe("failed");
+  });
+
   it("runs validation with turbo cache reads forced off and remote-cache creds stripped", async () => {
     process.env.TURBO_TOKEN = "remote-cache-token";
     process.env.TURBO_TEAM = "my-team";
