@@ -172,7 +172,11 @@ export async function claudeAgentStep(ctx: RunContext, dir: string): Promise<Age
   const comments = await ctx.api.listComments(ctx.issue.ref).catch(() => []);
   let northStar: NorthStar | null = null;
   try {
-    const docs = await ctx.api.listDocuments(ctx.issue.appKey, { kind: "north_star", limit: 1 });
+    const docs = await ctx.api.listDocuments(ctx.issue.appKey, {
+      kind: "north_star",
+      status: "accepted",
+      limit: 1,
+    });
     if (docs.length > 0 && docs[0]) {
       northStar = { title: docs[0].title, body: docs[0].body };
     }

@@ -10,6 +10,8 @@ let close: () => Promise<void>;
 let api: Api;
 let authorToken: string; // agent:author
 let editorToken: string; // agent:editor
+let ownerToken: string; // user:owner
+let runnerToken: string; // runner:mac
 
 async function call(method: string, path: string, body?: unknown, token: string | null = authorToken) {
   const headers: Record<string, string> = { "content-type": "application/json" };
@@ -26,17 +28,24 @@ async function call(method: string, path: string, body?: unknown, token: string 
 beforeAll(async () => {
   ({ db, close } = await createTestDb());
   api = createApi({ getDb: () => db });
-  for (const name of ["author", "editor"]) {
+  for (const [name, principal, scopes] of [
+    ["author", "agent:author", ["read", "write"]],
+    ["editor", "agent:editor", ["read", "write"]],
+    ["owner", "user:owner", ["read", "write", "admin"]],
+    ["mac", "runner:mac", ["read", "write"]],
+  ] as const) {
     const t = generateToken();
     await db.insert(apiTokens).values({
       name,
-      principal: `agent:${name}`,
+      principal,
       tokenHash: t.hash,
       prefix: t.prefix,
-      scopes: ["read", "write"],
+      scopes: [...scopes],
     });
     if (name === "author") authorToken = t.token;
-    else editorToken = t.token;
+    else if (name === "editor") editorToken = t.token;
+    else if (name === "owner") ownerToken = t.token;
+    else runnerToken = t.token;
   }
   await call("POST", "/apps", { key: "DOC", name: "Docs app" });
   await call("POST", "/apps", { key: "OTHER", name: "Other app" });
@@ -166,15 +175,96 @@ describe("documents REST", () => {
     );
     expect(res.status).toBe(403);
     expect(res.body.error.code).toBe("forbidden");
-    expect(res.body.error.message).toContain("Agents cannot set document status to accepted");
+    expect(res.body.error.message).toContain("Only the owner can set document status to accepted");
   });
 
-  it("agent principals cannot modify accepted documents", async () => {
-    // Create an accepted document via admin user (using REST)
-    // For now, we'll just verify the update fails when trying to update an accepted doc
-    // We can directly insert an accepted doc into the DB for testing
-    // But since the test doesn't have an admin user, let's skip this test for now
-    // and rely on the MCP test which has better setup
+  it("runner principals cannot create with status accepted (PM-48)", async () => {
+    const res = await call(
+      "POST",
+      "/apps/DOC/docs",
+      {
+        slug: "runner-proposal",
+        title: "Runner proposal",
+        body: "Runner proposes this.",
+        status: "accepted",
+      },
+      runnerToken,
+    );
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe("forbidden");
+    expect(res.body.error.message).toContain("Only the owner can set document status to accepted");
+  });
+
+  it("only the owner (user:) can accept a document, and agents/runners cannot then modify it (PM-48)", async () => {
+    const created = await call(
+      "POST",
+      "/apps/DOC/docs",
+      { slug: "accepted-doc", title: "Accepted doc", body: "This is accepted.", status: "accepted" },
+      ownerToken,
+    );
+    expect(created.status).toBe(201);
+    expect(created.body.status).toBe("accepted");
+
+    for (const [label, token] of [
+      ["agent", authorToken],
+      ["runner", runnerToken],
+    ] as const) {
+      const res = await call("PATCH", "/apps/DOC/docs/accepted-doc", { body: `modified by ${label}` }, token);
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe("forbidden");
+      expect(res.body.error.message).toContain("Only the owner can modify accepted documents");
+    }
+
+    // the owner can still edit it
+    const ownerEdit = await call(
+      "PATCH",
+      "/apps/DOC/docs/accepted-doc",
+      { body: "edited by the owner" },
+      ownerToken,
+    );
+    expect(ownerEdit.status).toBe(200);
+    expect(ownerEdit.body.body).toBe("edited by the owner");
+  });
+
+  it("filters by status, and listing north_star docs by status=accepted picks the most recently accepted (PM-48)", async () => {
+    await call(
+      "POST",
+      "/apps/DOC/docs",
+      { slug: "ns-draft", title: "Draft north star", kind: "north_star", body: "draft body" },
+      authorToken,
+    );
+    const olderAccepted = await call(
+      "POST",
+      "/apps/DOC/docs",
+      {
+        slug: "ns-accepted-old",
+        title: "Older accepted north star",
+        kind: "north_star",
+        body: "older accepted body",
+        status: "accepted",
+      },
+      ownerToken,
+    );
+    expect(olderAccepted.status).toBe(201);
+    const newerAccepted = await call(
+      "POST",
+      "/apps/DOC/docs",
+      {
+        slug: "ns-accepted-new",
+        title: "Newer accepted north star",
+        kind: "north_star",
+        body: "newer accepted body",
+        status: "accepted",
+      },
+      ownerToken,
+    );
+    expect(newerAccepted.status).toBe(201);
+
+    const res = await call("GET", "/apps/DOC/docs?kind=north_star&status=accepted&limit=1");
+    expect(res.status).toBe(200);
+    expect(res.body.documents).toHaveLength(1);
+    expect(res.body.documents[0].slug).toBe("ns-accepted-new");
+    expect(res.body.documents[0].status).toBe("accepted");
   });
 });
 

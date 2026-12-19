@@ -35,6 +35,7 @@ beforeAll(async () => {
     ["writer", "agent:writer", ["read", "write"]],
     ["reader", "agent:reader", ["read"]],
     ["owner", "user:owner", ["read", "write", "admin"]],
+    ["runner", "runner:mac", ["read", "write"]],
   ] as const) {
     const t = generateToken();
     await db.insert(apiTokens).values({
@@ -255,12 +256,31 @@ describe("MCP document tools", () => {
     });
     expect(res.isError).toBe(true);
     expect((res.content as { text: string }[])[0]?.text).toContain(
-      "Agents cannot set document status to accepted",
+      "Only the owner can set document status to accepted",
     );
     await client.close();
   });
 
-  it("agent principals cannot modify accepted documents", async () => {
+  it("runner principals cannot set status to accepted either (PM-48)", async () => {
+    const client = await connect(tokens.runner as string);
+    const res = await client.callTool({
+      name: "upsert_doc",
+      arguments: {
+        appKey: "MCP",
+        slug: "runner-proposal",
+        title: "Runner proposal",
+        body: "A runner proposes this.",
+        status: "accepted",
+      },
+    });
+    expect(res.isError).toBe(true);
+    expect((res.content as { text: string }[])[0]?.text).toContain(
+      "Only the owner can set document status to accepted",
+    );
+    await client.close();
+  });
+
+  it("agent and runner principals cannot modify accepted documents, only the owner can", async () => {
     // First, create an accepted document as the owner
     const ownerClient = await connect(tokens.owner as string);
     await callJson(ownerClient, "upsert_doc", {
@@ -272,20 +292,35 @@ describe("MCP document tools", () => {
     });
     await ownerClient.close();
 
-    // Now try to modify it as an agent
-    const agentClient = await connect(tokens.writer as string);
-    const res = await agentClient.callTool({
-      name: "upsert_doc",
-      arguments: {
-        appKey: "MCP",
-        slug: "accepted-doc",
-        title: "Modified title",
-        body: "Modified body",
-      },
+    // Neither an agent nor a runner principal may modify it
+    for (const name of ["writer", "runner"] as const) {
+      const client = await connect(tokens[name] as string);
+      const res = await client.callTool({
+        name: "upsert_doc",
+        arguments: {
+          appKey: "MCP",
+          slug: "accepted-doc",
+          title: "Modified title",
+          body: "Modified body",
+        },
+      });
+      expect(res.isError).toBe(true);
+      expect((res.content as { text: string }[])[0]?.text).toContain(
+        "Only the owner can modify accepted documents",
+      );
+      await client.close();
+    }
+
+    // The owner can still modify it
+    const ownerClient2 = await connect(tokens.owner as string);
+    const updated = await callJson(ownerClient2, "upsert_doc", {
+      appKey: "MCP",
+      slug: "accepted-doc",
+      title: "Accepted doc",
+      body: "Edited by the owner.",
     });
-    expect(res.isError).toBe(true);
-    expect((res.content as { text: string }[])[0]?.text).toContain("Agents cannot modify accepted documents");
-    await agentClient.close();
+    expect(updated.document.body).toBe("Edited by the owner.");
+    await ownerClient2.close();
   });
 });
 
