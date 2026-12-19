@@ -122,6 +122,49 @@ describe("MCP server", () => {
     await client.close();
   });
 
+  it("list_issues accepts the full filter set", async () => {
+    const client = await connect(tokens.writer as string);
+    await callJson(client, "create_app", { key: "MCPF", name: "MCP filter test" });
+    await callJson(client, "create_issue", {
+      appKey: "MCPF",
+      title: "Search bar",
+      state: "todo",
+      priority: 2,
+      riskLevel: "medium",
+      labels: ["ui", "search"],
+      assignee: "agent:writer",
+    });
+    await callJson(client, "create_issue", {
+      appKey: "MCPF",
+      title: "Unrelated chore",
+      state: "done",
+      description: "mentions search twice: search",
+    });
+    await callJson(client, "create_issue", { appKey: "MCPF", title: "Child task", parentRef: "MCPF-1" });
+
+    const filtered = await callJson(client, "list_issues", {
+      appKey: "MCPF",
+      state: ["todo"],
+      priority: 2,
+      risk: "medium",
+      label: ["ui", "search"],
+      assignee: "agent:writer",
+      q: "search",
+    });
+    expect(filtered.map((i: { ref: string }) => i.ref)).toEqual(["MCPF-1"]);
+
+    // q alone ranks the title match above the description-only match
+    const searched = await callJson(client, "list_issues", { appKey: "MCPF", q: "search" });
+    expect(searched.map((i: { ref: string }) => i.ref)).toEqual(["MCPF-1", "MCPF-2"]);
+
+    const children = await callJson(client, "list_issues", { appKey: "MCPF", parent: "MCPF-1" });
+    expect(children.map((i: { ref: string }) => i.ref)).toEqual(["MCPF-3"]);
+
+    // labels AND together: no issue carries both ui and infra
+    expect(await callJson(client, "list_issues", { appKey: "MCPF", label: ["ui", "infra"] })).toEqual([]);
+    await client.close();
+  });
+
   it("returns tool errors instead of crashing", async () => {
     const client = await connect(tokens.writer as string);
     const res = await client.callTool({ name: "get_issue", arguments: { ref: "MCP-999" } });
