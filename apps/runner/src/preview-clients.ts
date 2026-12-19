@@ -71,22 +71,28 @@ export function vercelRestClient(opts: {
 
   return {
     async listDeployments(): Promise<PreviewDeployment[]> {
+      // Ask Vercel for previews explicitly: the list endpoint reports `target: null` for preview
+      // deployments, so filtering on the returned field alone would match nothing. Production is
+      // excluded server-side by `target=preview`.
       const body = (await call(
         "GET",
-        `/v6/deployments?app=${encodeURIComponent(opts.project)}&limit=100${teamQs}`,
+        `/v6/deployments?app=${encodeURIComponent(opts.project)}&target=preview&limit=100${teamQs}`,
       )) as { deployments?: VercelListedDeployment[] };
-      const deployments = (body.deployments ?? []).map(
-        (d): PreviewDeployment => ({
-          id: d.uid,
-          url: d.url ?? "",
-          state: d.state ?? d.readyState ?? "UNKNOWN",
-          target: d.target ?? null,
-          branch: d.meta?.githubCommitRef ?? null,
-          sha: d.meta?.githubCommitSha ?? null,
-          createdAt: d.createdAt ?? d.created ?? 0,
-          inspectorUrl: d.inspectorUrl,
-        }),
-      );
+      const deployments = (body.deployments ?? [])
+        // defense in depth: never let anything marked production through
+        .filter((d) => d.target !== "production")
+        .map(
+          (d): PreviewDeployment => ({
+            id: d.uid,
+            url: d.url ?? "",
+            state: d.state ?? d.readyState ?? "UNKNOWN",
+            target: "preview",
+            branch: d.meta?.githubCommitRef ?? null,
+            sha: d.meta?.githubCommitSha ?? null,
+            createdAt: d.createdAt ?? d.created ?? 0,
+            inspectorUrl: d.inspectorUrl,
+          }),
+        );
       // The list endpoint omits the error message; fetch it for errored previews so the failing
       // commit status can say why (best-effort — the sweep works without it).
       for (const d of deployments) {
