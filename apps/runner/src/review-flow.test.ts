@@ -71,6 +71,10 @@ describe("review flow against the real API (in-process)", () => {
       heartbeatIntervalMs: 10_000,
       executor: "test",
       autoMerge: true,
+      maxOpenPrs: 0,
+      previewSweepIntervalMs: 0,
+      vercelProject: "",
+      vercelTeam: "",
       version: "0",
     };
 

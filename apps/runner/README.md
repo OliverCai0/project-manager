@@ -17,19 +17,23 @@ supervise: heartbeat every 30s (5-min lease) · batch events · abort on lost le
    ```
 2. Env vars (all optional except the token):
 
-| Var                                        | Default                                  |                                                                    |
-| ------------------------------------------ | ---------------------------------------- | ------------------------------------------------------------------ |
-| `PM_API_URL`                               | prod URL                                 |                                                                    |
-| `PM_RUNNER_TOKEN` / `PM_RUNNER_TOKEN_FILE` | `~/.config/project-manager/runner.token` | principal must be `runner:<name>`                                  |
-| `PM_RUNNER_NAME`                           | hostname                                 | must match the token's principal suffix by convention              |
-| `PM_APP_KEYS`                              | `PM`                                     | apps this runner serves                                            |
-| `PM_REPOS`                                 | —                                        | `PM=/path/to/checkout` (required for non-noop executors)           |
-| `PM_EXECUTOR`                              | `noop`                                   | `noop` (smoke test, fails runs on purpose) · `claude` (PM-15)      |
-| `PM_MAX_CONCURRENT`                        | `1`                                      | parallel runs                                                      |
-| `PM_POLL_INTERVAL_MS`                      | `30000`                                  |                                                                    |
-| `PM_KEEP_AWAKE`                            | `true`                                   | `caffeinate -i` only while a run is active (macOS)                 |
-| `PM_AUTO_MERGE`                            | `false`                                  | squash-merge approved, low-risk, green-check PRs (PM-25)           |
-| `PM_MIN_AVAILABLE_GB`                      | `4`                                      | don't claim new work below this much available memory (0 disables) |
+| Var                                        | Default                                  |                                                                               |
+| ------------------------------------------ | ---------------------------------------- | ----------------------------------------------------------------------------- |
+| `PM_API_URL`                               | prod URL                                 |                                                                               |
+| `PM_RUNNER_TOKEN` / `PM_RUNNER_TOKEN_FILE` | `~/.config/project-manager/runner.token` | principal must be `runner:<name>`                                             |
+| `PM_RUNNER_NAME`                           | hostname                                 | must match the token's principal suffix by convention                         |
+| `PM_APP_KEYS`                              | `PM`                                     | apps this runner serves                                                       |
+| `PM_REPOS`                                 | —                                        | `PM=/path/to/checkout` (required for non-noop executors)                      |
+| `PM_EXECUTOR`                              | `noop`                                   | `noop` (smoke test, fails runs on purpose) · `claude` (PM-15)                 |
+| `PM_MAX_CONCURRENT`                        | `1`                                      | parallel runs                                                                 |
+| `PM_POLL_INTERVAL_MS`                      | `30000`                                  |                                                                               |
+| `PM_KEEP_AWAKE`                            | `true`                                   | `caffeinate -i` only while a run is active (macOS)                            |
+| `PM_AUTO_MERGE`                            | `false`                                  | squash-merge approved, low-risk, green-check PRs (PM-25)                      |
+| `PM_MIN_AVAILABLE_GB`                      | `4`                                      | don't claim new work below this much available memory (0 disables)            |
+| `PM_MAX_OPEN_PRS`                          | `4`                                      | don't claim new work while ≥ this many agent PRs are open (PM-45, 0 disables) |
+| `PM_PREVIEW_SWEEP_INTERVAL_MS`             | `900000` (15 min)                        | how often to sweep stale Vercel preview deployments (PM-45, 0 disables)       |
+| `PM_VERCEL_PROJECT`                        | `project-manager`                        | Vercel project whose previews are swept (empty disables the sweep)            |
+| `PM_VERCEL_TEAM`                           | —                                        | Vercel team id/slug, if the project is team-scoped                            |
 
 ## Claude executor (`PM_EXECUTOR=claude`)
 
@@ -68,6 +72,27 @@ A run used to fan out into parallel `tsc`, vitest workers on every core (each bo
 - Agents run targeted package tests while iterating and the full `pnpm validate` once. `pnpm test:critical`, Playwright, dev servers and docker are denied, because CI and the preview deployment run them.
 - The runner doesn't claim new work while available memory (`vm_stat`) is below `PM_MIN_AVAILABLE_GB`.
 - Run it from a dedicated checkout of `origin/main` (e.g. `git worktree add --detach ~/.pm-runner/runner-main origin/main`) so service restarts never pick up whatever branch your main checkout is on.
+
+## Preview hygiene (PM-45)
+
+Vercel's Hobby plan keeps preview deployments forever, and each preview holds a Neon branch
+(the Vercel-managed Neon integration only frees the branch when the deployment is deleted).
+Previews of merged/closed PRs once exhausted the Neon branch cap, so new previews failed with
+"Resource provisioning failed" and the required **Preview critical tests** check sat pending on
+every PR (the preview workflow only fires on deployment _success_). Three defenses, all in the
+runner (`src/preview-sweep.ts`):
+
+- **Sweep** (every `PM_PREVIEW_SWEEP_INTERVAL_MS`): deletes preview deployments whose git branch
+  has no open PR and that are older than 1 hour. Production deployments (and anything whose
+  target isn't `preview`) are never touched. Every deletion is logged. Auth: `VERCEL_TOKEN` or
+  the Vercel CLI's stored login (`vercel login` once on this machine).
+- **Errored previews surface as a red check**: when the newest preview deployment for an open
+  PR's head commit is in `ERROR` state, the sweep posts a failing "Preview critical tests"
+  commit status with Vercel's error message, so the PR shows an actionable failure instead of an
+  eternally pending check.
+- **Open-PR cap**: the runner doesn't claim new work while `PM_MAX_OPEN_PRS` (default 4) or more
+  agent PRs (branches `agent/…`) are open, so a review backlog can't silently consume preview /
+  Neon capacity. Logged once when the cap engages; claiming resumes as the backlog drains.
 
 ## Run
 

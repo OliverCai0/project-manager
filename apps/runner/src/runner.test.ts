@@ -26,6 +26,10 @@ const config = (over: Partial<RunnerConfig> = {}): RunnerConfig => ({
   heartbeatIntervalMs: 10,
   executor: "test",
   autoMerge: false,
+  maxOpenPrs: 4,
+  previewSweepIntervalMs: 0,
+  vercelProject: "",
+  vercelTeam: "",
   version: "0",
   ...over,
 });
@@ -133,6 +137,26 @@ describe("runner loop (fake API)", () => {
     });
     expect(warnings.filter((w) => w.includes("not claiming"))).toHaveLength(1);
     expect(api.claimRun).toHaveBeenCalledTimes(2); // skipped only the low-memory iteration
+  });
+
+  it("does not claim while open agent PRs are at the cap, logs it once, and resumes below it", async () => {
+    let iteration = 0;
+    const api = fakeApi();
+    const warnings: string[] = [];
+    await runRunner({
+      config: config(),
+      api,
+      executor: (async () => ({ status: "succeeded" })) as unknown as Executor,
+      log: { ...quiet, warn: (m) => warnings.push(m) },
+      signal: new AbortController().signal,
+      maxIterations: 4,
+      resourceCheck: async () => null,
+      // backlog at the cap for two iterations, then a PR gets merged and it drains below it
+      openPrCheck: async () =>
+        ++iteration <= 2 ? "4 open agent PRs ≥ cap 4 (PM_MAX_OPEN_PRS); waiting" : null,
+    });
+    expect(api.claimRun).toHaveBeenCalledTimes(2); // only after the backlog drained
+    expect(warnings.filter((w) => w.includes("not claiming"))).toHaveLength(1); // not re-logged while unchanged
   });
 
   it("does not claim while paused", async () => {
