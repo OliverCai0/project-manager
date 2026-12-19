@@ -74,6 +74,13 @@ describe("review prompt and tool policy", () => {
     expect(p).toContain("tests/critical/**");
   });
 
+  it("accepts CI / preview statuses as E2E evidence and allows new critical tests (PM-44)", () => {
+    const p = buildReviewPrompt(issue, input);
+    expect(p).toContain("ADDING a new test file under tests/critical/** is allowed");
+    expect(p).toContain('"Preview critical tests" statuses run it before the merge gate');
+    expect(p).toContain("Do NOT require a local `pnpm test:critical` run");
+  });
+
   it("the reviewer cannot write, commit, push or run scripts", () => {
     expect(REVIEWER_ALLOWED_TOOLS).not.toContain("Write");
     expect(REVIEWER_ALLOWED_TOOLS).not.toContain("Edit");
