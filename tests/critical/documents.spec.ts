@@ -1,6 +1,7 @@
 /**
  * CRITICAL PATH SUITE — protected. The owner can create, edit, and read a doc with revision history.
  */
+import { E2E_OWNER } from "./auth";
 import { expect, hasE2EDatabase, test } from "./fixtures";
 
 test.skip(!hasE2EDatabase, "needs a seeded local/CI database (DATABASE_URL) and the E2E test server");
@@ -96,6 +97,8 @@ test.describe("document writes from the UI", () => {
       .filter({ has: page.getByRole("heading", { name: /Revision history/ }) });
     const revisionItems = revisions.locator("div").filter({ has: page.getByText(/Version/) });
     await expect(revisionItems).not.toHaveCount(0);
+    // Each revision names its author (all edits here were made by the signed-in owner).
+    await expect(revisions).toContainText(`by user:${E2E_OWNER}`);
   });
 
   test("north star document is pinned first in the docs list", async ({ signedInPage: page }) => {
