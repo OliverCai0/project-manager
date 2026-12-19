@@ -16,7 +16,7 @@ import {
   removeTurboCaches,
   runPipeline,
 } from "./pipeline";
-import { parseNameStatus, protectedViolations } from "./protected";
+import { type ChangedFile, parseNameStatus, protectedViolations } from "./protected";
 
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 const ok = { cmd: "node", args: ["-e", "process.exit(0)"] };
@@ -104,13 +104,29 @@ describe("protected paths", () => {
     const files = parseNameStatus(
       "M\tsrc/a.ts\nA\ttests/critical/new.spec.ts\nM\t.github/workflows/ci.yml\nA\tpackages/db/migrations/0002_x.sql\nM\tpackages/db/migrations/meta/_journal.json\nM\tpackages/db/migrations/0000_init.sql\nR100\told.ts\tnew.ts",
     );
-    expect(files.at(-1)).toEqual({ status: "R", path: "new.ts" });
+    expect(files.at(-1)).toEqual({ status: "R", path: "new.ts", oldPath: "old.ts" });
     expect(protectedViolations(files, [])).toEqual([
-      "tests/critical/new.spec.ts",
       ".github/workflows/ci.yml",
       "packages/db/migrations/0000_init.sql (existing migrations must not be modified)",
     ]);
     expect(protectedViolations(files, ["allow-protected"])).toEqual([]);
+  });
+
+  it("allows ADDING critical tests; modifying/deleting/renaming them needs the label (PM-44)", () => {
+    expect(protectedViolations([{ status: "A", path: "tests/critical/x.spec.ts" }], [])).toEqual([]);
+    const touched: ChangedFile[] = [
+      { status: "M", path: "tests/critical/a.spec.ts" },
+      { status: "D", path: "tests/critical/b.spec.ts" },
+      { status: "R", path: "tests/e2e/c.spec.ts", oldPath: "tests/critical/c.spec.ts" },
+      { status: "R", path: "tests/critical/d2.spec.ts", oldPath: "tests/critical/d.spec.ts" },
+    ];
+    expect(protectedViolations(touched, [])).toEqual([
+      "tests/critical/a.spec.ts (existing critical tests must not be modified; only new files may be added)",
+      "tests/critical/b.spec.ts (existing critical tests must not be deleted; only new files may be added)",
+      "tests/critical/c.spec.ts (existing critical tests must not be renamed; only new files may be added)",
+      "tests/critical/d.spec.ts (existing critical tests must not be renamed; only new files may be added)",
+    ]);
+    expect(protectedViolations(touched, ["allow-protected"])).toEqual([]);
   });
 });
 
@@ -190,13 +206,19 @@ describe("pipeline", () => {
   });
 
   it("fails on protected paths unless the issue is labeled allow-protected", async () => {
-    const agent = writes({ "tests/critical/x.spec.ts": "// weakened\n" });
+    const agent = writes({ ".github/workflows/ci.yml": "# weakened\n" });
     const blocked = await runPipeline(ctx(), deps({ agent }));
     expect(blocked.status).toBe("failed");
-    expect(blocked.error).toContain("tests/critical/x.spec.ts");
+    expect(blocked.error).toContain(".github/workflows/ci.yml");
 
     const allowed = await runPipeline(ctx(["allow-protected"]), deps({ agent }));
     expect(allowed.status).toBe("succeeded");
+  });
+
+  it("lets the agent ADD a new critical E2E test without the label (PM-44)", async () => {
+    const agent = writes({ "tests/critical/new-flow.spec.ts": "// new E2E spec\n" });
+    const r = await runPipeline(ctx(), deps({ agent }));
+    expect(r.status).toBe("succeeded");
   });
 
   it("fails when the agent changes nothing or reports failure", async () => {

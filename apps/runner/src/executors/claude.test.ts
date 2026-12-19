@@ -89,6 +89,15 @@ describe("stream parsing", () => {
     expect(p).toContain("Never run `pnpm test:critical`");
   });
 
+  it("tells the agent to ADD new E2E specs under tests/critical, leaving the run to CI (PM-44)", () => {
+    const p = buildPrompt({ ref: "PM-1", title: "x" } as Issue, []);
+    expect(p).toContain("put the new spec in `tests/critical/`");
+    expect(p).toContain("`signedInPage` fixture");
+    expect(p).toContain("CI and the preview deployment run the critical suite");
+    expect(p).toContain("ADDING new test files under tests/critical/ is allowed");
+    expect(p).toContain("never modify, rename, delete or weaken an existing critical test");
+  });
+
   it("extracts TITLE and SUMMARY from the final message", () => {
     expect(parseFinalMessage("blah\nTITLE: feat: x (PM-1)\nSUMMARY: did a\nand b")).toEqual({
       title: "feat: x (PM-1)",

@@ -101,13 +101,33 @@ export const UpdateIssueInput = z
   .partial();
 export type UpdateIssueInput = z.infer<typeof UpdateIssueInput>;
 
+/** Accepts "a,b", ["a", "b"] or ["a,b"] (repeatable and/or comma-separated query params). */
+const listParam = z
+  .union([z.string(), z.array(z.string())])
+  .optional()
+  .transform((v) => {
+    if (v === undefined) return undefined;
+    const items = (Array.isArray(v) ? v : [v])
+      .flatMap((s) => s.split(","))
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return items.length ? items : undefined;
+  });
+
+/** Empty query params ("?q=") mean "not set", not "filter by empty string". */
+const blankToUndef = (v: unknown) => (typeof v === "string" && v.trim() === "" ? undefined : v);
+
 export const ListIssuesQuery = z.object({
-  state: z
-    .string()
-    .optional()
-    .transform((s) => (s ? s.split(",") : undefined))
-    .pipe(z.array(IssueState).optional()),
-  assignee: z.string().optional(),
+  state: listParam.pipe(z.array(IssueState).optional()),
+  priority: z.preprocess(blankToUndef, z.coerce.number().int().min(0).max(4).optional()),
+  risk: z.preprocess(blankToUndef, RiskLevel.optional()),
+  /** AND semantics: an issue must carry every given label. */
+  label: listParam.pipe(z.array(z.string().max(50)).max(20).optional()),
+  assignee: z.preprocess(blankToUndef, z.string().max(100).optional()),
+  /** Parent issue ref (e.g. "PM-12") or UUID; lists its direct sub-issues. */
+  parent: z.preprocess(blankToUndef, z.string().max(100).optional()),
+  /** Full-text search over title, description and acceptance criteria; title matches rank first. */
+  q: z.preprocess(blankToUndef, z.string().max(500).optional()),
   limit: z.coerce.number().int().min(1).max(200).default(50),
 });
 export type ListIssuesQuery = z.infer<typeof ListIssuesQuery>;
