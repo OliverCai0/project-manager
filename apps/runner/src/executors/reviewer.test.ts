@@ -36,29 +36,37 @@ const input: ReviewInput = {
 };
 
 describe("parseReviewMessage", () => {
-  it("parses an approval with per-criterion verdicts", () => {
+  it("parses an approval with per-criterion verdicts and alignment", () => {
     const p = parseReviewMessage(
-      "Looks good.\nVERDICT: APPROVE\nCRITERIA:\n- [pass] file exists: feature.txt added\n- [pass] tested: feature.test.ts asserts it",
+      "Looks good.\nVERDICT: APPROVE\nCRITERIA:\n- [pass] file exists: feature.txt added\n- [pass] tested: feature.test.ts asserts it\nALIGNMENT: aligned with north star: improves the product",
     );
     expect(p.verdict).toBe("approve");
     expect(p.criteria).toEqual([
       { verdict: "pass", text: "file exists: feature.txt added" },
       { verdict: "pass", text: "tested: feature.test.ts asserts it" },
     ]);
+    expect(p.alignment).toBe("aligned");
     expect(p.feedback).toBeUndefined();
   });
 
   it("parses request_changes with multiline feedback and mixed verdicts", () => {
     const p = parseReviewMessage(
-      "VERDICT: REQUEST_CHANGES\nCRITERIA:\n- [pass] a: ok\n- [fail] b: no test\n- [unclear] c: cannot tell\nFEEDBACK: Add a test for b.\nAlso clarify c.",
+      "VERDICT: REQUEST_CHANGES\nCRITERIA:\n- [pass] a: ok\n- [fail] b: no test\n- [unclear] c: cannot tell\nALIGNMENT: unclear with north star: need to verify\nFEEDBACK: Add a test for b.\nAlso clarify c.",
     );
     expect(p.verdict).toBe("request_changes");
     expect(p.criteria.map((c) => c.verdict)).toEqual(["pass", "fail", "unclear"]);
+    expect(p.alignment).toBe("unclear");
     expect(p.feedback).toBe("Add a test for b.\nAlso clarify c.");
   });
 
   it("returns a null verdict when the reviewer skipped the format", () => {
     expect(parseReviewMessage("I think it is fine").verdict).toBeNull();
+  });
+
+  it("handles missing alignment line", () => {
+    const p = parseReviewMessage("VERDICT: APPROVE\nCRITERIA:\n- [pass] criterion 1: ok");
+    expect(p.verdict).toBe("approve");
+    expect("alignment" in p).toBe(false);
   });
 });
 
@@ -71,7 +79,21 @@ describe("review prompt and tool policy", () => {
     expect(p).toContain("Verified by test X.");
     expect(p).toContain("READ-ONLY");
     expect(p).toContain("VERDICT: APPROVE or REQUEST_CHANGES");
+    expect(p).toContain("ALIGNMENT:");
     expect(p).toContain("tests/critical/**");
+  });
+
+  it("includes north star when provided", () => {
+    const northStar = { title: "Vision", body: "Build the best product." };
+    const p = buildReviewPrompt(issue, input, northStar);
+    expect(p).toContain("## North star");
+    expect(p).toContain("Vision");
+    expect(p).toContain("Build the best product.");
+  });
+
+  it("omits north star when not provided", () => {
+    const p = buildReviewPrompt(issue, input, null);
+    expect(p).not.toContain("## North star");
   });
 
   it("accepts CI / preview statuses as E2E evidence and allows new critical tests (PM-44)", () => {
@@ -122,7 +144,10 @@ describe("claudeReviewStep (fake claude binary)", () => {
       run: { id: "1234567890abcdef", attempt: 1 } as Run,
       issue,
       config: {} as never,
-      api: {} as never,
+      api: {
+        listDocuments: async () => [],
+        getDocument: async () => ({ body: "", title: "" }) as any,
+      } as never,
       signal: new AbortController().signal,
       emit: (e: { type: string; message: string }) => events.push(e),
       setBranch: () => {},

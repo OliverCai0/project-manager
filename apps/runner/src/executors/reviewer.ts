@@ -53,8 +53,21 @@ export const REVIEWER_DISALLOWED_TOOLS = [
   "Bash(sudo:*)",
 ];
 
-export function buildReviewPrompt(issue: Issue, input: ReviewInput): string {
+export interface NorthStar {
+  title: string;
+  body: string;
+}
+
+export function buildReviewPrompt(
+  issue: Issue,
+  input: ReviewInput,
+  northStar?: NorthStar | null,
+  northStarBudget = 2000,
+): string {
   const files = input.files.map((f) => `- ${f.status} ${f.path}`).join("\n");
+  const northStarSection = northStar
+    ? `\n## North star\n${northStar.title}\n\n${northStar.body.slice(0, northStarBudget)}`
+    : "";
   return [
     `You are a strict, READ-ONLY code reviewer. A coding agent opened a pull request for issue **${issue.ref}: ${issue.title}** and your approval gates its merge. You are in the PR's git worktree; the diff under review is \`git diff ${input.baseRef}...HEAD\`.`,
     "",
@@ -64,6 +77,7 @@ export function buildReviewPrompt(issue: Issue, input: ReviewInput): string {
     "## Acceptance criteria",
     issue.acceptanceCriteria?.trim() ||
       "(none given — judge against the issue description and sound engineering practice)",
+    northStarSection,
     "",
     "## The agent's summary of its work (claimed test evidence — verify, do not trust)",
     input.agentSummary?.trim() || "(none)",
@@ -76,6 +90,7 @@ export function buildReviewPrompt(issue: Issue, input: ReviewInput): string {
     "2. The claimed test evidence is real: the named tests exist in the diff or repo and actually assert the criterion.",
     "3. No protected paths are modified: .github/**, .githooks/**, AGENTS.md, CLAUDE.md, biome.json, playwright.config.ts, turbo.json, existing files in packages/db/migrations/**, or existing files in tests/critical/**. ADDING a new test file under tests/critical/** is allowed and encouraged.",
     "4. No secrets, no weakened tests, no unrelated or destructive changes.",
+    "5. Changes align with or improve upon the north star.",
     "",
     "## Rules",
     "- READ-ONLY: never modify files, never commit, never push, never run package scripts or network commands.",
@@ -89,6 +104,7 @@ export function buildReviewPrompt(issue: Issue, input: ReviewInput): string {
     "CRITERIA:",
     "- [pass|fail|unclear] <criterion>: <evidence — file/test names>",
     "(one line per acceptance criterion)",
+    "ALIGNMENT: [aligned|misaligned|unclear] with north star: <explanation>",
     "FEEDBACK: <required when requesting changes — concrete fixes for the next attempt>",
   ].join("\n");
 }
@@ -96,10 +112,11 @@ export function buildReviewPrompt(issue: Issue, input: ReviewInput): string {
 export interface ParsedReview {
   verdict: "approve" | "request_changes" | null;
   criteria: CriterionVerdict[];
+  alignment?: "aligned" | "misaligned" | "unclear" | null;
   feedback?: string;
 }
 
-/** Pull the VERDICT, per-criterion lines and FEEDBACK out of the reviewer's final message. */
+/** Pull the VERDICT, per-criterion lines, ALIGNMENT and FEEDBACK out of the reviewer's final message. */
 export function parseReviewMessage(text: string): ParsedReview {
   const v = /^\s*VERDICT:\s*(APPROVE|REQUEST[_ ]?CHANGES)\b/im.exec(text)?.[1]?.toUpperCase();
   const verdict = v === "APPROVE" ? "approve" : v ? "request_changes" : null;
@@ -111,8 +128,16 @@ export function parseReviewMessage(text: string): ParsedReview {
       text: (m[2] ?? "").trim(),
     });
   }
+  const alignmentMatch = /^\s*ALIGNMENT:\s*(aligned|misaligned|unclear)\b/im.exec(text);
+  const alignment =
+    alignmentMatch && alignmentMatch[1]
+      ? (alignmentMatch[1].toLowerCase() as "aligned" | "misaligned" | "unclear")
+      : null;
   const feedback = /^FEEDBACK:\s*([\s\S]+)$/im.exec(text)?.[1]?.trim();
-  return { verdict, criteria, ...(feedback ? { feedback } : {}) };
+  const result: ParsedReview = { verdict, criteria };
+  if (alignment !== null) result.alignment = alignment;
+  if (feedback) result.feedback = feedback;
+  return result;
 }
 
 /** Runs the read-only reviewer Claude in the PR worktree. Never throws: errors = not approved. */
@@ -121,9 +146,19 @@ export async function claudeReviewStep(
   dir: string,
   input: ReviewInput,
 ): Promise<ReviewResult> {
+  let northStar: NorthStar | null = null;
+  try {
+    const docs = await ctx.api.listDocuments(ctx.issue.appKey, { kind: "north_star", limit: 1 });
+    if (docs.length > 0 && docs[0]) {
+      northStar = { title: docs[0].title, body: docs[0].body };
+    }
+  } catch (err) {
+    ctx.log.warn("Failed to fetch north star document", { error: String(err) });
+  }
+
   const args = [
     "-p",
-    buildReviewPrompt(ctx.issue, input),
+    buildReviewPrompt(ctx.issue, input, northStar),
     "--output-format",
     "stream-json",
     "--verbose",
