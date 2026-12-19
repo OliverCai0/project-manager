@@ -31,14 +31,15 @@ async function callJson(client: Client, name: string, args: Record<string, unkno
 beforeAll(async () => {
   ({ db, close } = await createTestDb());
   api = createApi({ getDb: () => db });
-  for (const [name, scopes] of [
-    ["writer", ["read", "write"]],
-    ["reader", ["read"]],
+  for (const [name, principal, scopes] of [
+    ["writer", "agent:writer", ["read", "write"]],
+    ["reader", "agent:reader", ["read"]],
+    ["owner", "user:owner", ["read", "write", "admin"]],
   ] as const) {
     const t = generateToken();
     await db.insert(apiTokens).values({
       name,
-      principal: `agent:${name}`,
+      principal,
       tokenHash: t.hash,
       prefix: t.prefix,
       scopes: [...scopes],
@@ -196,11 +197,14 @@ describe("MCP document tools", () => {
       title: "North star",
       kind: "north_star",
       body: "Ship it.",
-      status: "accepted",
       tags: ["product"],
     });
     expect(created.created).toBe(true);
-    expect(created.document).toMatchObject({ slug: "north-star", updatedBy: "agent:writer" });
+    expect(created.document).toMatchObject({
+      slug: "north-star",
+      updatedBy: "agent:writer",
+      status: "draft",
+    });
 
     // second upsert updates in place and keeps the old body as a revision
     const updated = await callJson(client, "upsert_doc", {
@@ -211,7 +215,7 @@ describe("MCP document tools", () => {
     });
     expect(updated.created).toBe(false);
     expect(updated.document.kind).toBe("north_star"); // omitted fields are untouched
-    expect(updated.document.status).toBe("accepted");
+    expect(updated.document.status).toBe("draft");
 
     const doc = await callJson(client, "get_doc", { appKey: "MCP", slug: "north-star" });
     expect(doc.body).toBe("Ship it, safely.");
@@ -235,6 +239,53 @@ describe("MCP document tools", () => {
     expect(res.isError).toBe(true);
     expect((res.content as { text: string }[])[0]?.text).toContain("forbidden");
     await client.close();
+  });
+
+  it("agent principals cannot set status to accepted", async () => {
+    const client = await connect(tokens.writer as string);
+    const res = await client.callTool({
+      name: "upsert_doc",
+      arguments: {
+        appKey: "MCP",
+        slug: "agent-proposal",
+        title: "Agent proposal",
+        body: "An agent proposes this.",
+        status: "accepted",
+      },
+    });
+    expect(res.isError).toBe(true);
+    expect((res.content as { text: string }[])[0]?.text).toContain(
+      "Agents cannot set document status to accepted",
+    );
+    await client.close();
+  });
+
+  it("agent principals cannot modify accepted documents", async () => {
+    // First, create an accepted document as the owner
+    const ownerClient = await connect(tokens.owner as string);
+    await callJson(ownerClient, "upsert_doc", {
+      appKey: "MCP",
+      slug: "accepted-doc",
+      title: "Accepted doc",
+      body: "This is accepted.",
+      status: "accepted",
+    });
+    await ownerClient.close();
+
+    // Now try to modify it as an agent
+    const agentClient = await connect(tokens.writer as string);
+    const res = await agentClient.callTool({
+      name: "upsert_doc",
+      arguments: {
+        appKey: "MCP",
+        slug: "accepted-doc",
+        title: "Modified title",
+        body: "Modified body",
+      },
+    });
+    expect(res.isError).toBe(true);
+    expect((res.content as { text: string }[])[0]?.text).toContain("Agents cannot modify accepted documents");
+    await agentClient.close();
   });
 });
 

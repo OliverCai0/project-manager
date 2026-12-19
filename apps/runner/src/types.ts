@@ -12,6 +12,8 @@ export type RunnerApi = Pick<
   | "updateIssue"
   | "addComment"
   | "listComments"
+  | "listDocuments"
+  | "getDocument"
 >;
 
 export interface Logger {
