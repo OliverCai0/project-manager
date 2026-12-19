@@ -11,7 +11,7 @@ import remarkGfm from "remark-gfm";
 export function Markdown({ children }: { children: string | null | undefined }) {
   if (!children?.trim()) return null;
   return (
-    <div className="md">
+    <div className="md" data-testid="markdown-content">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         skipHtml
