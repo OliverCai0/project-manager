@@ -17,7 +17,10 @@ if (args[0] === "auth" && args[1] === "status" && mode === "hang") {
 // The worker run always passes --permission-mode; the read-only reviewer run never does.
 const isReview = !args.includes("--permission-mode");
 
-if (mode === "hang") await new Promise(() => {});
+// A plain never-resolving promise trips Node's "unsettled top-level await" detector, which
+// force-exits early (defeating the point of "hang"); a timer-backed wait keeps the event loop
+// busy instead, so the process only ends when the test's exec() timeout/stall kill fires.
+if (mode === "hang") await new Promise((resolve) => setTimeout(resolve, 24 * 60 * 60 * 1000));
 const mcpIdx = args.indexOf("--mcp-config");
 let mcp = null;
 if (mcpIdx >= 0) {
@@ -71,6 +74,30 @@ if (mode === "error") {
     usage: { input_tokens: 5, output_tokens: 1 },
   });
   process.exit(1);
+}
+
+// PM-46: emits a steady trickle of stream events (never silent for long) before finishing
+// successfully — proves stall detection doesn't kill an agent that is merely slow.
+if (mode === "slow") {
+  const delayMs = Number(process.env.FAKE_CLAUDE_SLOW_DELAY_MS ?? 40);
+  const steps = Number(process.env.FAKE_CLAUDE_SLOW_STEPS ?? 4);
+  for (let i = 0; i < steps; i++) {
+    await new Promise((r) => setTimeout(r, delayMs));
+    out({
+      type: "assistant",
+      message: { content: [{ type: "text", text: `still working (${i + 1}/${steps})` }] },
+    });
+  }
+  out({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    result: "All done.\nTITLE: feat(core): slow but steady (T1-7)\nSUMMARY: Took a while but never stalled.",
+    num_turns: steps,
+    duration_ms: delayMs * steps,
+    usage: { input_tokens: 10, output_tokens: 5 },
+  });
+  process.exit(0);
 }
 
 if (isReview) {

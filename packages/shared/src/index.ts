@@ -97,6 +97,8 @@ export const UpdateIssueInput = z
     labels: z.array(z.string().min(1).max(50)).max(20),
     parentRef: z.string().nullable(),
     assignee: z.string().max(100).nullable(),
+    /** Admin-only (PM-46): reset the attempt counter, e.g. when unblocking an issue by hand. */
+    attemptCount: z.number().int().min(0).max(1000),
   })
   .partial();
 export type UpdateIssueInput = z.infer<typeof UpdateIssueInput>;

@@ -6,6 +6,8 @@ export interface ExecResult {
   stderr: string;
   /** Combined output tail (for logs/events). */
   tail: string;
+  /** Set when `kill()` was triggered by `stallMs`/`timeoutMs` rather than the process exiting on its own. */
+  timedOut?: "stall" | "hard-cap";
 }
 
 /** Env vars that must never reach agent / validation subprocesses. */
@@ -35,6 +37,10 @@ export function sanitizedEnv(extra: Record<string, string> = {}, base: NodeJS.Pr
 /**
  * Run a command without a shell (args are passed verbatim). Output is streamed to `onLine`
  * and capped in memory. Rejects only on spawn failure; non-zero exit is returned as `code`.
+ *
+ * Two independent timeouts (PM-46): `timeoutMs` is a hard wall-clock cap from spawn; `stallMs`
+ * is reset on every chunk of output and fires only when the process goes silent (killed by a
+ * fixed timeout misreports a slow-but-progressing agent as hung; a stall never resets).
  */
 export function exec(
   cmd: string,
@@ -44,6 +50,7 @@ export function exec(
     env?: Record<string, string>;
     signal?: AbortSignal;
     timeoutMs?: number;
+    stallMs?: number;
     onLine?: (line: string, stream: "stdout" | "stderr") => void;
   },
 ): Promise<ExecResult> {
@@ -57,9 +64,21 @@ export function exec(
     let stdout = "";
     let stderr = "";
     const tailLines: string[] = [];
+    let timedOut: ExecResult["timedOut"];
+    const kill = () => child.kill("SIGTERM");
+    let stallTimer: NodeJS.Timeout | undefined;
+    const resetStall = () => {
+      if (!opts.stallMs) return;
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        timedOut = "stall";
+        kill();
+      }, opts.stallMs);
+    };
     const push = (stream: "stdout" | "stderr") => {
       let pending = "";
       return (chunk: Buffer) => {
+        resetStall();
         const s = chunk.toString();
         if (stream === "stdout" && stdout.length < cap) stdout += s;
         if (stream === "stderr" && stderr.length < cap) stderr += s;
@@ -75,17 +94,26 @@ export function exec(
     };
     child.stdout?.on("data", push("stdout"));
     child.stderr?.on("data", push("stderr"));
-    const kill = () => child.kill("SIGTERM");
     opts.signal?.addEventListener("abort", kill, { once: true });
-    const timer = opts.timeoutMs ? setTimeout(kill, opts.timeoutMs) : undefined;
+    const hardTimer = opts.timeoutMs
+      ? setTimeout(() => {
+          timedOut = "hard-cap";
+          kill();
+        }, opts.timeoutMs)
+      : undefined;
+    resetStall();
+    const clearTimers = () => {
+      if (hardTimer) clearTimeout(hardTimer);
+      if (stallTimer) clearTimeout(stallTimer);
+    };
     child.on("error", (err) => {
-      if (timer) clearTimeout(timer);
+      clearTimers();
       reject(err);
     });
     child.on("close", (code, sig) => {
-      if (timer) clearTimeout(timer);
+      clearTimers();
       opts.signal?.removeEventListener("abort", kill);
-      resolve({ code: code ?? (sig ? 128 : 1), stdout, stderr, tail: tailLines.join("\n") });
+      resolve({ code: code ?? (sig ? 128 : 1), stdout, stderr, tail: tailLines.join("\n"), timedOut });
     });
   });
 }

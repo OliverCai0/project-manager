@@ -1,14 +1,22 @@
 import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Issue, ResolvedAgentProfile, Run } from "@pm/sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { RunnerConfig } from "../config";
+import { isInfraError } from "../outcome";
 import type { RunContext, RunnerApi } from "../types";
 import { run } from "../workspace/exec";
-import { agentInvocation, buildPrompt, createClaudeExecutor, DISALLOWED_TOOLS, preflight } from "./claude";
+import {
+  agentInvocation,
+  buildPrompt,
+  claudeAgentStep,
+  createClaudeExecutor,
+  DISALLOWED_TOOLS,
+  preflight,
+} from "./claude";
 import { isAuthError, parseFinalMessage, parseStreamLine, type StreamState } from "./claude-stream";
 
 const FAKE = fileURLToPath(new URL("../../test/fixtures/fake-claude.mjs", import.meta.url));
@@ -114,7 +122,8 @@ describe("stream parsing", () => {
   it("agentInvocation: the claim-time profile sets model/timeout/extra tool denials, env is the fallback (PM-38)", () => {
     const env = { PM_CLAUDE_MODEL: "env-model", PM_AGENT_TIMEOUT_MS: "1234" };
     expect(agentInvocation(null, env)).toMatchObject({ model: "env-model", timeoutMs: 1234 });
-    expect(agentInvocation(undefined, {})).toMatchObject({ model: undefined, timeoutMs: 60 * 60_000 });
+    // No profile, no env override → a generous hard cap (default 120 min), not the old fixed 60 min (PM-46).
+    expect(agentInvocation(undefined, {})).toMatchObject({ model: undefined, timeoutMs: 120 * 60_000 });
     const profile: ResolvedAgentProfile = {
       name: "small",
       model: "haiku",
@@ -125,6 +134,11 @@ describe("stream parsing", () => {
     const inv = agentInvocation(profile, env);
     expect(inv).toMatchObject({ model: "haiku", timeoutMs: 30 * 60_000 });
     expect(inv.disallowedTools).toEqual([...DISALLOWED_TOOLS, "Bash(forbidden:*)"]);
+  });
+
+  it("agentInvocation: stall window defaults to PM_AGENT_STALL_MINUTES=15, overridable (PM-46)", () => {
+    expect(agentInvocation(null, {})).toMatchObject({ stallMs: 15 * 60_000 });
+    expect(agentInvocation(null, { PM_AGENT_STALL_MINUTES: "5" })).toMatchObject({ stallMs: 5 * 60_000 });
   });
 
   it("prompt carries issue context, rules, prior feedback; push/gh/curl are denied", () => {
@@ -307,11 +321,11 @@ describe("claude executor (fake claude binary + real git)", () => {
     expect(prs).toHaveLength(0);
   });
 
-  it("reports auth errors clearly and preflight detects logged-out CLI", async () => {
+  it("reports auth errors clearly, classified as infra (cancelled, not failed — PM-46); preflight detects logged-out CLI", async () => {
     process.env.FAKE_CLAUDE_MODE = "logged-out";
     expect(await preflight()).toContain("not logged in");
     const result = await executor()(ctx().c);
-    expect(result).toMatchObject({ status: "failed" });
+    expect(result).toMatchObject({ status: "cancelled" });
     expect(result.error).toContain("claude auth error");
   });
 
@@ -344,5 +358,38 @@ describe("claude executor (fake claude binary + real git)", () => {
 
   it("preflight passes when logged in", async () => {
     expect(await preflight()).toBeNull();
+  });
+
+  it("kills a stalled agent (no stream event for the stall window) and classifies it as infra (PM-46)", async () => {
+    await mkdir(workRoot, { recursive: true });
+    process.env.FAKE_CLAUDE_MODE = "hang"; // never writes anything at all
+    process.env.PM_AGENT_STALL_MINUTES = "0.002"; // ~120ms: fast but real
+    try {
+      const started = Date.now();
+      const result = await claudeAgentStep(ctx().c, clone);
+      expect(Date.now() - started).toBeLessThan(5000);
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain("stalled");
+      expect(isInfraError(result.error ?? "")).toBe(true);
+    } finally {
+      delete process.env.PM_AGENT_STALL_MINUTES;
+    }
+  });
+
+  it("does not kill a slowly-progressing agent that keeps emitting stream events (PM-46)", async () => {
+    await mkdir(workRoot, { recursive: true });
+    process.env.FAKE_CLAUDE_MODE = "slow";
+    process.env.FAKE_CLAUDE_SLOW_DELAY_MS = "40";
+    process.env.FAKE_CLAUDE_SLOW_STEPS = "4"; // ~160ms total; every gap is well under the stall window
+    process.env.PM_AGENT_STALL_MINUTES = "0.01"; // ~600ms, longer than any single gap
+    try {
+      const result = await claudeAgentStep(ctx().c, clone);
+      expect(result.ok).toBe(true);
+      expect(result.summary).toContain("never stalled");
+    } finally {
+      delete process.env.FAKE_CLAUDE_SLOW_DELAY_MS;
+      delete process.env.FAKE_CLAUDE_SLOW_STEPS;
+      delete process.env.PM_AGENT_STALL_MINUTES;
+    }
   });
 });

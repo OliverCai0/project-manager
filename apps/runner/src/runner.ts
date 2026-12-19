@@ -4,9 +4,14 @@
  */
 import { backoffDelay, sleep } from "./backoff";
 import type { RunnerConfig } from "./config";
+import { isInfraError } from "./outcome";
 import { memoryProblem } from "./resources";
 import { superviseRun } from "./supervisor";
 import type { Executor, Logger, RunnerApi } from "./types";
+
+/** Backoff range for consecutive infra cancellations (stalls, transport/auth errors) (PM-46). */
+const INFRA_BACKOFF_BASE_MS = 2 * 60_000;
+const INFRA_BACKOFF_MAX_MS = 30 * 60_000;
 
 export interface RunnerOptions {
   config: RunnerConfig;
@@ -21,6 +26,8 @@ export interface RunnerOptions {
   resourceCheck?: () => Promise<string | null>;
   /** Returns a reason not to claim when too many agent PRs are already open (PM-45), or null. */
   openPrCheck?: () => Promise<string | null>;
+  /** Backoff range for consecutive infra cancellations (PM-46). Default 2min → 30min. */
+  infraBackoffMs?: { base: number; max: number };
 }
 
 export interface RunnerStats {
@@ -28,14 +35,25 @@ export interface RunnerStats {
   claimed: number;
   finished: Record<string, number>;
   consecutiveFailures: number;
+  /** Consecutive runs cancelled for an infra reason (stall, transport/auth error) (PM-46). */
+  consecutiveInfraCancels: number;
 }
 
 export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
   const { config, api, log, signal } = opts;
-  const stats: RunnerStats = { iterations: 0, claimed: 0, finished: {}, consecutiveFailures: 0 };
+  const stats: RunnerStats = {
+    iterations: 0,
+    claimed: 0,
+    finished: {},
+    consecutiveFailures: 0,
+    consecutiveInfraCancels: 0,
+  };
   const inFlight = new Set<Promise<unknown>>();
+  const infraBackoff = opts.infraBackoffMs ?? { base: INFRA_BACKOFF_BASE_MS, max: INFRA_BACKOFF_MAX_MS };
   let paused = false;
   let lastProblem: string | null = null;
+  /** Set after an infra cancellation; claiming resumes (and re-checks memory, PM-31) once past it. */
+  let infraBackoffUntil = 0;
 
   log.info("runner starting", {
     name: config.name,
@@ -60,7 +78,13 @@ export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
       let healthy = true;
       if (!paused && inFlight.size < config.maxConcurrent) {
         const resourceCheck = opts.resourceCheck ?? (() => memoryProblem(config.minAvailableGb));
+        const infraBackoffRemaining = infraBackoffUntil - Date.now();
+        // PM-31 guard: once the infra backoff window elapses, memory (and the other gates) is
+        // re-checked before the next claim, exactly like any other iteration.
         const problem =
+          (infraBackoffRemaining > 0
+            ? `backing off ${Math.ceil(infraBackoffRemaining / 1000)}s after ${stats.consecutiveInfraCancels} consecutive infra cancellation(s)`
+            : null) ??
           (await resourceCheck()) ??
           (opts.openPrCheck ? await opts.openPrCheck() : null) ??
           (opts.executor.preflight ? await opts.executor.preflight() : null);
@@ -103,6 +127,19 @@ export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
         })
           .then((r) => {
             stats.finished[r.status] = (stats.finished[r.status] ?? 0) + 1;
+            if (r.status === "cancelled" && isInfraError(r.error ?? "")) {
+              stats.consecutiveInfraCancels++;
+              const delay = backoffDelay(stats.consecutiveInfraCancels, infraBackoff.base, infraBackoff.max);
+              infraBackoffUntil = Date.now() + delay;
+              log.warn("infra cancellation; backing off before claiming again", {
+                issue: claim.issue?.ref,
+                error: r.error,
+                delayMs: delay,
+                consecutive: stats.consecutiveInfraCancels,
+              });
+            } else {
+              stats.consecutiveInfraCancels = 0;
+            }
             log.info("run finished", {
               run: claim.run?.id,
               issue: claim.issue?.ref,
