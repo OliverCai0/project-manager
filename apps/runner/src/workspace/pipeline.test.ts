@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readdir, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Issue, Run } from "@pm/sdk";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { RunnerConfig } from "../config";
@@ -10,6 +11,7 @@ import { exec, run, sanitizedEnv } from "./exec";
 import {
   type AgentStepResult,
   branchName,
+  failedBranchName,
   mergeUsage,
   type PipelineDeps,
   type ReviewResult,
@@ -17,6 +19,28 @@ import {
   runPipeline,
 } from "./pipeline";
 import { type ChangedFile, parseNameStatus, protectedViolations } from "./protected";
+
+/** The real repo root (this file lives at apps/runner/src/workspace/) — used to borrow the real
+ *  node_modules/.bin/biome, biome.json and .githooks/pre-commit for genuine-tooling tests. */
+const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
+
+const hasGitleaks = await exec("gitleaks", ["version"], { cwd: REPO_ROOT })
+  .then((r) => r.code === 0)
+  .catch(() => false);
+
+/** Symlinks the real node_modules (so `pnpm exec biome` resolves) and copies biome.json into `dir`. */
+async function installRealBiome(dir: string) {
+  await symlink(join(REPO_ROOT, "node_modules"), join(dir, "node_modules"), "dir");
+  await copyFile(join(REPO_ROOT, "biome.json"), join(dir, "biome.json"));
+}
+
+/** Installs the real `.githooks/pre-commit` (gitleaks + `biome check --staged`) in `dir`. */
+async function installRealPreCommitHook(dir: string) {
+  await mkdir(join(dir, ".githooks"), { recursive: true });
+  await copyFile(join(REPO_ROOT, ".githooks", "pre-commit"), join(dir, ".githooks", "pre-commit"));
+  await chmod(join(dir, ".githooks", "pre-commit"), 0o755);
+  await run("git", ["config", "core.hooksPath", ".githooks"], dir);
+}
 
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 const ok = { cmd: "node", args: ["-e", "process.exit(0)"] };
@@ -41,6 +65,10 @@ beforeEach(async () => {
   await git(["add", "-A"], clone);
   await git(["commit", "-q", "-m", "init"], clone);
   await git(["push", "-q", "origin", "HEAD:main"], clone);
+  // Ignore (shared across every worktree of this repo) the real-tooling fixtures some tests
+  // borrow from the actual monorepo — they must never be mistaken for the agent's own changes.
+  await mkdir(join(clone, ".git", "info"), { recursive: true });
+  await writeFile(join(clone, ".git", "info", "exclude"), "node_modules\nbiome.json\n.githooks\n");
 });
 
 type Emitted = { type: string; message: string; data?: Record<string, unknown> };
@@ -91,6 +119,7 @@ function deps(over: Partial<PipelineDeps> = {}): PipelineDeps & { prs: unknown[]
     prs,
     agent: writes({ "src/feature.ts": "export const x = 1;\n" }),
     validate: [ok],
+    formatFix: async () => {}, // the real default (pnpm exec biome) is covered by dedicated tests below
     openPr: async (o) => {
       prs.push(o);
       return "https://github.com/o/r/pull/42";
@@ -340,6 +369,135 @@ describe("pipeline", () => {
   });
 });
 
+describe("safe auto-format before commit (PM-49)", () => {
+  const REAL_BIOME = join(REPO_ROOT, "node_modules", ".bin", "biome");
+  const realBiomeFormatFix: NonNullable<PipelineDeps["formatFix"]> = async (opts) => {
+    await exec(REAL_BIOME, ["check", "--write", "--no-errors-on-unmatched", ...opts.files], {
+      cwd: opts.dir,
+      signal: opts.signal,
+    });
+  };
+
+  it("fixes formatting-only issues before committing, using the real biome binary", async () => {
+    const c = ctx();
+    const agent = async (_c: RunContext, dir: string): Promise<AgentStepResult> => {
+      await installRealBiome(dir);
+      await mkdir(join(dir, "src"), { recursive: true });
+      // missing semicolon, single quotes, no spaces around `=` — all safe formatter fixes.
+      await writeFile(join(dir, "src/feature.ts"), "export const x=1\nconsole.log('hi')\n");
+      return { ok: true, summary: "made changes" };
+    };
+    const result = await runPipeline(c, deps({ agent, formatFix: realBiomeFormatFix }));
+    expect(result.status).toBe("succeeded");
+    const committed = await run("git", ["show", `${result.branch}:src/feature.ts`], origin);
+    expect(committed).toBe('export const x = 1;\nconsole.log("hi");');
+  });
+
+  it("never applies unsafe fixes: a remaining lint error still fails validation", async () => {
+    const c = ctx();
+    // `debugger;` is flagged by biome's recommended preset but is not a safe auto-fix.
+    const agent = async (_c: RunContext, dir: string): Promise<AgentStepResult> => {
+      await installRealBiome(dir);
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(join(dir, "src/bug.ts"), "export function f() {\n  debugger;\n}\n");
+      return { ok: true, summary: "made changes" };
+    };
+    const check = {
+      cmd: REAL_BIOME,
+      args: ["check", "--no-errors-on-unmatched", "src/bug.ts"],
+    };
+    const result = await runPipeline(c, deps({ agent, formatFix: realBiomeFormatFix, validate: [check] }));
+    expect(result.status).toBe("failed");
+    expect(result.error).toContain("validation failed");
+  });
+});
+
+describe("preserving failed work (PM-49)", () => {
+  it("a non-fixable lint error is rejected by the real pre-commit hook; the work is preserved on failed/<ref>-<run> and the worktree is still cleaned up", async () => {
+    const c = ctx();
+    const agent = async (_c: RunContext, dir: string): Promise<AgentStepResult> => {
+      await installRealBiome(dir);
+      await installRealPreCommitHook(dir);
+      await mkdir(join(dir, "src"), { recursive: true });
+      // formatted fine, but `debugger;` is not a safe auto-fix: the real hook rejects the commit.
+      await writeFile(join(dir, "src/bug.ts"), "export function f() {\n  debugger;\n}\n");
+      return { ok: true, summary: "made changes" };
+    };
+    const d = deps({ agent, formatFix: undefined });
+    const result = await runPipeline(c, d);
+
+    expect(result.status).toBe("failed");
+    expect(result.error).toContain("commit rejected by the pre-commit hook");
+    expect(result.preservedBranch).toBe(failedBranchName("T1-7", "abcdef1234567890"));
+    expect(d.prs).toHaveLength(0); // never opened a PR
+
+    // the work was pushed even though the runner's own commit never happened
+    const preserved = await run(
+      "git",
+      ["ls-tree", "-r", "--name-only", result.preservedBranch ?? "x"],
+      origin,
+    );
+    expect(preserved.split("\n")).toContain("src/bug.ts");
+
+    // the issue comment links the preserved branch
+    expect(c.comments.some((b) => b.includes(`\`${result.preservedBranch}\``))).toBe(true);
+
+    // the worktree is still cleaned up
+    expect(existsSync(workRoot) ? await readdir(workRoot) : []).toEqual([]);
+    expect(await run("git", ["worktree", "list"], clone)).not.toContain("t1-7");
+  });
+
+  it("a validation failure (after a clean commit) preserves the work on failed/<ref>-<run>", async () => {
+    const c = ctx([], "1212121212121212");
+    const d = deps({ validate: [ok, bad] });
+    const result = await runPipeline(c, d);
+    expect(result.status).toBe("failed");
+    expect(result.error).toContain("validation failed");
+    expect(result.preservedBranch).toBe(failedBranchName("T1-7", "1212121212121212"));
+    const preserved = await run(
+      "git",
+      ["ls-tree", "-r", "--name-only", result.preservedBranch ?? "x"],
+      origin,
+    );
+    expect(preserved.split("\n")).toContain("src/feature.ts");
+    expect(c.comments.some((b) => b.includes(`\`${result.preservedBranch}\``))).toBe(true);
+  });
+
+  it.skipIf(!hasGitleaks)(
+    "the gitleaks hook still blocks secrets; the work is never preserved (it would leak the secret)",
+    async () => {
+      const c = ctx();
+      const agent = async (_c: RunContext, dir: string): Promise<AgentStepResult> => {
+        await installRealBiome(dir);
+        await installRealPreCommitHook(dir);
+        await mkdir(join(dir, "src"), { recursive: true });
+        // Matches gitleaks' built-in aws-access-token rule (AKIA + 16 chars) but is not a real
+        // key — the well-known AWS docs example key is gitleaks-allowlisted, so this isn't it.
+        // Built from two halves so this source file itself never contains the literal pattern
+        // (this repo's own pre-commit hook would otherwise block committing this test).
+        const fakeAwsKey = ["AKIA", "QAZXSWEDCVFRTGBN"].join("");
+        await writeFile(join(dir, "src/config.ts"), `export const key = "${fakeAwsKey}";\n`);
+        return { ok: true, summary: "made changes" };
+      };
+      const d = deps({ agent, formatFix: undefined });
+      const result = await runPipeline(c, d);
+
+      expect(result.status).toBe("failed");
+      expect(result.error).toContain("commit rejected by the pre-commit hook");
+      expect(result.preservedBranch).toBeUndefined();
+      expect(d.prs).toHaveLength(0);
+
+      // nothing pushed anywhere — the secret never reaches the remote
+      const failedBranch = failedBranchName("T1-7", "abcdef1234567890");
+      expect((await exec("git", ["rev-parse", "--verify", failedBranch], { cwd: origin })).code).not.toBe(0);
+      expect(c.comments.some((b) => b.includes("preserved"))).toBe(false);
+
+      // worktree still cleaned up
+      expect(existsSync(workRoot) ? await readdir(workRoot) : []).toEqual([]);
+    },
+  );
+});
+
 describe("review gate (PM-26)", () => {
   const approve: ReviewResult = {
     verdict: "approve",
@@ -519,7 +677,11 @@ describe("review gate (PM-26)", () => {
     expect(prComments[0]).toContain("✅ compiles: build ok");
     expect(prComments[0]).toContain("❌ works: no test proves it");
     expect(prComments[0]).toContain("Add feature.test.ts asserting the behaviour.");
-    expect(c.comments).toEqual(prComments);
+    // the review verdict is posted identically on the PR and the issue...
+    expect(c.comments[0]).toEqual(prComments[0]);
+    // ...and the issue also gets a second comment with the preserved-branch link (PM-49)
+    expect(result.preservedBranch).toBeDefined();
+    expect(c.comments[1]).toContain(`Work preserved on \`${result.preservedBranch}\``);
   });
 
   it("auto-merge requires reviewer approval: no reviewer or a failed review never merges", async () => {

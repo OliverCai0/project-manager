@@ -10,6 +10,7 @@ import { isInfraError } from "../outcome";
 import type { RunContext, RunnerApi } from "../types";
 import { run } from "../workspace/exec";
 import {
+  ALLOWED_TOOLS,
   agentInvocation,
   buildPrompt,
   claudeAgentStep,
@@ -154,6 +155,20 @@ describe("stream parsing", () => {
     expect(DISALLOWED_TOOLS).toEqual(
       expect.arrayContaining(["Bash(git push:*)", "Bash(gh:*)", "Bash(curl:*)"]),
     );
+  });
+
+  it("tells the agent about a branch preserved from a failed attempt and allows git fetch (PM-49)", () => {
+    const p = buildPrompt({ ref: "PM-49", title: "x" } as Issue, [
+      {
+        author: "runner:macbook",
+        body: "**Run abcdef12 failed** (attempt 1)\n\nvalidation failed: pnpm validate (exit 1)\n\nWork preserved on `failed/pm-49-abcdef12` — the next attempt (or a human) can continue from it instead of starting over.",
+      },
+    ]);
+    expect(p).toContain("failed/pm-49-abcdef12");
+    expect(p).toContain("`failed/<ref>-<run>`");
+    expect(p).toContain("git fetch origin <branch>");
+    expect(ALLOWED_TOOLS).toEqual(expect.arrayContaining(["Bash(git fetch:*)"]));
+    expect(DISALLOWED_TOOLS).not.toEqual(expect.arrayContaining(["Bash(git fetch:*)"]));
   });
 
   it("includes north star when provided", () => {
