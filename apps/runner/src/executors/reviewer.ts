@@ -132,7 +132,9 @@ export async function claudeReviewStep(
     "--disallowedTools",
     REVIEWER_DISALLOWED_TOOLS.join(","),
   ];
-  if (process.env.PM_CLAUDE_MODEL) args.push("--model", process.env.PM_CLAUDE_MODEL);
+  // PM-38: the claim-time profile picks the reviewer model; env var is the fallback.
+  const model = ctx.profile?.reviewerModel ?? process.env.PM_CLAUDE_MODEL;
+  if (model) args.push("--model", model);
 
   const state: StreamState = {};
   let code: number;

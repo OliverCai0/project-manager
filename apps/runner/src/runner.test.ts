@@ -1,5 +1,5 @@
 import { createApi } from "@pm/api";
-import { apiTokens, generateToken } from "@pm/db";
+import { apiTokens, generateToken, runs } from "@pm/db";
 import { createTestDb } from "@pm/db/testing";
 import { type Issue, PmClient, type Run } from "@pm/sdk";
 import { describe, expect, it, vi } from "vitest";
@@ -275,7 +275,9 @@ describe("runner loop against the real API (in-process)", () => {
     await owner.createApp({ key: "TT", name: "TT" });
     const issue = await owner.createIssue("TT", { title: "Real loop", state: "todo" });
 
+    let seenProfile: unknown;
     const executor: Executor = async (ctx) => {
+      seenProfile = ctx.profile;
       ctx.emit({ type: "log", message: `working on ${ctx.issue.ref}` });
       return { status: "succeeded", summary: "all good", prUrl: "https://github.com/o/r/pull/1" };
     };
@@ -289,6 +291,10 @@ describe("runner loop against the real API (in-process)", () => {
     });
 
     expect(stats.finished).toEqual({ succeeded: 1 });
+    // PM-38: the claim resolved a profile, the executor saw it, and the run row records it
+    expect(seenProfile).toMatchObject({ name: "default", model: "sonnet" });
+    const [runRow] = await db.select().from(runs);
+    expect(runRow).toMatchObject({ profile: "default", model: "sonnet" });
     const after = await owner.getIssue(issue.ref);
     expect(after).toMatchObject({ state: "in_review", assignee: "agent:worker" });
     const comments = await owner.listComments(issue.ref);

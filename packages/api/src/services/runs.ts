@@ -15,6 +15,7 @@ import {
   type ClaimRunInput,
   type FinishRunInput,
   MAX_RUN_ATTEMPTS,
+  type ResolvedAgentProfile,
   RUN_LEASE_SECONDS,
   type RunHeartbeatInput,
   type RunnerHeartbeatInput,
@@ -26,6 +27,7 @@ import { and, asc, desc, eq, gt, inArray, lt, sql } from "drizzle-orm";
 import { ApiError, conflict, notFound } from "../errors";
 import { recordActivity } from "./activity";
 import { type IssueDto, resolveIssue } from "./issues";
+import { resolveProfileForIssue } from "./profiles";
 
 const PAUSE_KEY = "runners.paused";
 const leaseUntil = () => new Date(Date.now() + RUN_LEASE_SECONDS * 1000);
@@ -174,6 +176,8 @@ export interface ClaimResult {
   run: Run | null;
   issue: IssueDto | null;
   paused: boolean;
+  /** Execution profile resolved for the claimed issue (PM-38); the runner applies it. */
+  profile?: ResolvedAgentProfile;
 }
 
 export async function claimRun(db: Db, principal: string, input: ClaimRunInput): Promise<ClaimResult> {
@@ -185,7 +189,7 @@ export async function claimRun(db: Db, principal: string, input: ClaimRunInput):
 
   const claimed = await db.transaction(async (tx) => {
     const res = await tx.execute(sql`
-      select i.id
+      select i.id, a.key as app_key
       from issues i
       join apps a on a.id = i.app_id
       where i.state = 'todo'
@@ -210,15 +214,21 @@ export async function claimRun(db: Db, principal: string, input: ClaimRunInput):
       limit 1
       for update of i skip locked
     `);
-    const id = rowsOf<{ id: string }>(res)[0]?.id;
-    if (!id) return null;
+    const picked = rowsOf<{ id: string; app_key: string }>(res)[0];
+    if (!picked) return null;
 
     const [issue] = await tx
       .update(issues)
       .set({ state: "in_progress", assignee: input.agent })
-      .where(eq(issues.id, id))
+      .where(eq(issues.id, picked.id))
       .returning();
     if (!issue) return null;
+    // PM-38: resolve the execution profile (model, time limit, tools) and record it on the run.
+    const profile = await resolveProfileForIssue(tx, {
+      labels: issue.labels,
+      riskLevel: issue.riskLevel,
+      appKey: picked.app_key,
+    });
     const [run] = await tx
       .insert(runs)
       .values({
@@ -229,6 +239,8 @@ export async function claimRun(db: Db, principal: string, input: ClaimRunInput):
         status: "claimed",
         attempt: issue.attemptCount + 1,
         leaseExpiresAt: leaseUntil(),
+        profile: profile.name,
+        model: profile.model,
       })
       .returning();
     if (!run) throw new Error("insert failed");
@@ -237,13 +249,25 @@ export async function claimRun(db: Db, principal: string, input: ClaimRunInput):
       type: "run.claimed",
       appId: issue.appId,
       issueId: issue.id,
-      data: { runId: run.id, runner: runner.name, agent: input.agent, attempt: run.attempt },
+      data: {
+        runId: run.id,
+        runner: runner.name,
+        agent: input.agent,
+        attempt: run.attempt,
+        profile: profile.name,
+        model: profile.model,
+      },
     });
-    return { run, issueId: issue.id };
+    return { run, issueId: issue.id, profile };
   });
 
   if (!claimed) return { run: null, issue: null, paused: false };
-  return { run: claimed.run, issue: await resolveIssue(db, claimed.issueId), paused: false };
+  return {
+    run: claimed.run,
+    issue: await resolveIssue(db, claimed.issueId),
+    paused: false,
+    profile: claimed.profile,
+  };
 }
 
 // ---------- lifecycle ----------

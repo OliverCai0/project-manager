@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { AppKey, CreateIssueInput, formatIssueRef, ListIssuesQuery, parseIssueRef } from "./index";
+import {
+  type AgentProfileSpec,
+  AppKey,
+  CreateAgentProfileInput,
+  CreateIssueInput,
+  CreateProfileRuleInput,
+  formatIssueRef,
+  ListIssuesQuery,
+  type ProfileRuleSpec,
+  parseIssueRef,
+  resolveAgentProfile,
+} from "./index";
 
 describe("issue refs", () => {
   it("round-trips", () => {
@@ -56,5 +67,121 @@ describe("schemas", () => {
 
     expect(ListIssuesQuery.safeParse({ priority: "9" }).success).toBe(false);
     expect(ListIssuesQuery.safeParse({ risk: "wild" }).success).toBe(false);
+  });
+
+  it("validates profile and rule inputs with defaults", () => {
+    expect(CreateAgentProfileInput.parse({ name: "small", model: "haiku" })).toMatchObject({
+      maxAgentMinutes: 60,
+      reviewerModel: null,
+      extraDisallowedTools: [],
+      active: true,
+    });
+    expect(CreateAgentProfileInput.safeParse({ name: "Bad Name", model: "haiku" }).success).toBe(false);
+    expect(CreateProfileRuleInput.parse({ profile: "small" })).toMatchObject({
+      label: null,
+      riskLevel: null,
+      appKey: null,
+    });
+    expect(CreateProfileRuleInput.safeParse({ profile: "small", riskLevel: "extreme" }).success).toBe(false);
+  });
+});
+
+describe("agent profile resolution (PM-38)", () => {
+  const facts = (over: Partial<Parameters<typeof resolveAgentProfile>[0]> = {}) => ({
+    labels: [] as string[],
+    riskLevel: "medium" as const,
+    appKey: "PM",
+    ...over,
+  });
+
+  it("built-in label match: low risk + size:small/docs/chore → small model", () => {
+    for (const label of ["size:small", "docs", "chore"]) {
+      expect(resolveAgentProfile(facts({ labels: [label], riskLevel: "low" }))).toMatchObject({
+        name: "small",
+        model: "haiku",
+      });
+    }
+    // the small-label rules require low risk
+    expect(resolveAgentProfile(facts({ labels: ["docs"], riskLevel: "medium" })).name).toBe("default");
+  });
+
+  it("built-in risk match: high risk → strongest model, everything else → default", () => {
+    expect(resolveAgentProfile(facts({ riskLevel: "high" }))).toMatchObject({
+      name: "strong",
+      model: "opus",
+    });
+    expect(resolveAgentProfile(facts())).toMatchObject({ name: "default", model: "sonnet" });
+    expect(resolveAgentProfile(facts({ riskLevel: "low" }))).toMatchObject({ name: "default" });
+  });
+
+  it("model:<profile-name> label overrides routing entirely", () => {
+    expect(
+      resolveAgentProfile(facts({ labels: ["size:small", "model:strong"], riskLevel: "low" })),
+    ).toMatchObject({ name: "strong", model: "opus" });
+  });
+
+  it("model:<literal> label overrides only the model of the routed profile", () => {
+    expect(
+      resolveAgentProfile(facts({ labels: ["model:claude-opus-4-8"], riskLevel: "high" })),
+    ).toMatchObject({
+      name: "strong",
+      model: "claude-opus-4-8",
+    });
+  });
+
+  it("configured rules run before built-ins, in order, and app/label/risk conditions must all match", () => {
+    const profiles: AgentProfileSpec[] = [
+      {
+        name: "docs-bot",
+        model: "haiku",
+        maxAgentMinutes: 15,
+        reviewerModel: null,
+        extraDisallowedTools: [],
+        active: true,
+      },
+      {
+        name: "pm-bot",
+        model: "sonnet",
+        maxAgentMinutes: 45,
+        reviewerModel: null,
+        extraDisallowedTools: [],
+        active: true,
+      },
+    ];
+    const rules: ProfileRuleSpec[] = [
+      { label: "docs", riskLevel: null, appKey: null, profile: "docs-bot" },
+      { label: null, riskLevel: null, appKey: "PM", profile: "pm-bot" },
+    ];
+    expect(resolveAgentProfile(facts({ labels: ["docs"] }), profiles, rules).name).toBe("docs-bot");
+    expect(resolveAgentProfile(facts(), profiles, rules).name).toBe("pm-bot");
+    expect(resolveAgentProfile(facts({ appKey: "XX" }), profiles, rules).name).toBe("default");
+    expect(resolveAgentProfile(facts({ appKey: "XX", riskLevel: "high" }), profiles, rules)).toMatchObject({
+      name: "strong",
+    }); // falls through to built-in rules
+  });
+
+  it("configured profiles shadow built-ins by name; inactive profiles fall through", () => {
+    const custom: AgentProfileSpec = {
+      name: "small",
+      model: "my-haiku",
+      maxAgentMinutes: 10,
+      reviewerModel: "haiku",
+      extraDisallowedTools: ["Bash(rm:*)"],
+      active: true,
+    };
+    expect(resolveAgentProfile(facts({ labels: ["docs"], riskLevel: "low" }), [custom])).toMatchObject({
+      model: "my-haiku",
+      maxAgentMinutes: 10,
+      extraDisallowedTools: ["Bash(rm:*)"],
+    });
+    // deactivated: the small rule finds no profile and resolution falls through to default
+    expect(
+      resolveAgentProfile(facts({ labels: ["docs"], riskLevel: "low" }), [{ ...custom, active: false }]).name,
+    ).toBe("default");
+  });
+
+  it("hard-falls back to the built-in default when nothing resolves", () => {
+    const rules: ProfileRuleSpec[] = [{ label: null, riskLevel: null, appKey: null, profile: "missing" }];
+    expect(resolveAgentProfile(facts(), [], rules)).toMatchObject({ name: "default", model: "sonnet" });
   });
 });

@@ -80,10 +80,17 @@ export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
         }
         if (!claim.run || !claim.issue) break;
         stats.claimed++;
-        log.info("claimed", { run: claim.run.id, issue: claim.issue.ref, attempt: claim.run.attempt });
+        log.info("claimed", {
+          run: claim.run.id,
+          issue: claim.issue.ref,
+          attempt: claim.run.attempt,
+          profile: claim.profile?.name,
+          model: claim.profile?.model,
+        });
         const p = superviseRun({
           run: claim.run,
           issue: claim.issue,
+          profile: claim.profile ?? null,
           config,
           api,
           executor: opts.executor,

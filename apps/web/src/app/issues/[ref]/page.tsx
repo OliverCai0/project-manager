@@ -150,6 +150,7 @@ export default async function IssuePage({ params }: Params) {
                       <span className="flex-1 truncate text-neutral-200">
                         attempt {r.attempt} · <Actor actor={r.agent} />
                         {r.runnerName ? ` on ${r.runnerName}` : ""}
+                        {r.model ? ` · ${r.model}` : ""}
                       </span>
                       <span className="text-xs text-neutral-500">{formatTime(r.createdAt)}</span>
                       <span className={`rounded px-2 py-0.5 text-xs ${RUN_STATUS_STYLE[r.status]}`}>

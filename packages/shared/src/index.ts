@@ -266,3 +266,196 @@ export type FinishRunInput = z.infer<typeof FinishRunInput>;
 
 export const SetPauseInput = z.object({ paused: z.boolean(), reason: z.string().max(500).optional() });
 export type SetPauseInput = z.infer<typeof SetPauseInput>;
+
+// ---------- Agent profiles & routing rules (PM-38) ----------
+
+/** Issue label that overrides routing: `model:<profile-name>` or `model:<literal-model>`. */
+export const MODEL_LABEL_PREFIX = "model:";
+
+/** Labels that mark an issue as small enough for the small model (with low risk). */
+export const SMALL_ISSUE_LABELS = ["size:small", "docs", "chore"] as const;
+
+export const AgentProfileName = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{0,49}$/, "lowercase letters, digits and dashes");
+
+/** Model string passed to `claude --model` (alias like "haiku" or a full model id). */
+const ModelName = z.string().min(1).max(100);
+
+export const CreateAgentProfileInput = z.object({
+  name: AgentProfileName,
+  model: ModelName,
+  /** Hard wall-clock limit for the agent step; the runner kills claude after this. */
+  maxAgentMinutes: z
+    .number()
+    .int()
+    .min(1)
+    .max(24 * 60)
+    .default(60),
+  /** Model for the reviewer step; null = the runner's default. */
+  reviewerModel: ModelName.nullable().default(null),
+  /** Appended to the runner's built-in disallowed-tools list. */
+  extraDisallowedTools: z.array(z.string().min(1).max(200)).max(100).default([]),
+  active: z.boolean().default(true),
+});
+export type CreateAgentProfileInput = z.infer<typeof CreateAgentProfileInput>;
+
+export const UpdateAgentProfileInput = CreateAgentProfileInput.omit({ name: true }).partial();
+export type UpdateAgentProfileInput = z.infer<typeof UpdateAgentProfileInput>;
+
+export const CreateProfileRuleInput = z.object({
+  /** Target profile, referenced by name. */
+  profile: AgentProfileName,
+  /** Evaluation order (ascending). Default: appended after the existing rules. */
+  position: z.number().int().min(0).max(100_000).optional(),
+  /** Issue must carry this label (null = any). */
+  label: z.string().min(1).max(50).nullable().default(null),
+  /** Issue must have this risk level (null = any). */
+  riskLevel: RiskLevel.nullable().default(null),
+  /** Issue must belong to this app (null = any). */
+  appKey: AppKey.nullable().default(null),
+});
+export type CreateProfileRuleInput = z.infer<typeof CreateProfileRuleInput>;
+
+export const UpdateProfileRuleInput = z
+  .object({
+    profile: AgentProfileName,
+    position: z.number().int().min(0).max(100_000),
+    label: z.string().min(1).max(50).nullable(),
+    riskLevel: RiskLevel.nullable(),
+    appKey: AppKey.nullable(),
+  })
+  .partial();
+export type UpdateProfileRuleInput = z.infer<typeof UpdateProfileRuleInput>;
+
+/** Profile as resolved at claim time; the runner applies it (model, timeout, tools). */
+export interface ResolvedAgentProfile {
+  name: string;
+  model: string;
+  maxAgentMinutes: number;
+  reviewerModel: string | null;
+  extraDisallowedTools: string[];
+}
+
+export interface AgentProfileSpec extends ResolvedAgentProfile {
+  active: boolean;
+}
+
+/** One routing rule: all non-null conditions must match; first match (in order) wins. */
+export interface ProfileRuleSpec {
+  label: string | null;
+  riskLevel: RiskLevel | null;
+  appKey: string | null;
+  /** Target profile name. */
+  profile: string;
+}
+
+const BUILTIN_DEFAULT_PROFILE: AgentProfileSpec = {
+  name: "default",
+  model: "sonnet",
+  maxAgentMinutes: 60,
+  reviewerModel: "sonnet",
+  extraDisallowedTools: [],
+  active: true,
+};
+
+/**
+ * Built-in profiles, usable with zero configuration. A configured profile with the same name
+ * shadows the built-in one (deactivating it disables that name entirely).
+ * All models run on the owner's Claude subscription; smaller models save quota and time.
+ */
+export const DEFAULT_AGENT_PROFILES: AgentProfileSpec[] = [
+  {
+    name: "small",
+    model: "haiku",
+    maxAgentMinutes: 30,
+    reviewerModel: "haiku",
+    extraDisallowedTools: [],
+    active: true,
+  },
+  BUILTIN_DEFAULT_PROFILE,
+  {
+    name: "strong",
+    model: "opus",
+    maxAgentMinutes: 90,
+    reviewerModel: "sonnet",
+    extraDisallowedTools: [],
+    active: true,
+  },
+];
+
+/** Built-in routing, evaluated after any configured rules (a configured catch-all overrides it). */
+export const DEFAULT_PROFILE_RULES: ProfileRuleSpec[] = [
+  ...SMALL_ISSUE_LABELS.map((label) => ({
+    label,
+    riskLevel: "low" as RiskLevel,
+    appKey: null,
+    profile: "small",
+  })),
+  { label: null, riskLevel: "high", appKey: null, profile: "strong" },
+  { label: null, riskLevel: null, appKey: null, profile: "default" },
+];
+
+/** What rule resolution looks at on the claimed issue. */
+export interface ProfileRoutingFacts {
+  labels: string[];
+  riskLevel: RiskLevel;
+  appKey: string;
+}
+
+export function ruleMatches(rule: ProfileRuleSpec, facts: ProfileRoutingFacts): boolean {
+  return (
+    (rule.label === null || facts.labels.includes(rule.label)) &&
+    (rule.riskLevel === null || rule.riskLevel === facts.riskLevel) &&
+    (rule.appKey === null || rule.appKey === facts.appKey)
+  );
+}
+
+function asResolved(p: AgentProfileSpec): ResolvedAgentProfile {
+  return {
+    name: p.name,
+    model: p.model,
+    maxAgentMinutes: p.maxAgentMinutes,
+    reviewerModel: p.reviewerModel,
+    extraDisallowedTools: p.extraDisallowedTools,
+  };
+}
+
+/**
+ * Resolve which profile an issue runs with:
+ * 1. A `model:<name>` label naming a profile → that profile.
+ * 2. First matching rule — configured rules (in order), then the built-in defaults.
+ * 3. A `model:<name>` label that names no profile overrides just the model of the rule result.
+ * Inactive profiles never resolve; rules pointing at them fall through to the next rule.
+ */
+export function resolveAgentProfile(
+  facts: ProfileRoutingFacts,
+  profiles: AgentProfileSpec[] = [],
+  rules: ProfileRuleSpec[] = [],
+): ResolvedAgentProfile {
+  const byName = (name: string): ResolvedAgentProfile | null => {
+    const configured = profiles.find((p) => p.name === name);
+    if (configured) return configured.active ? asResolved(configured) : null;
+    const builtin = DEFAULT_AGENT_PROFILES.find((p) => p.name === name);
+    return builtin ? asResolved(builtin) : null;
+  };
+
+  const override = facts.labels
+    .find((l) => l.startsWith(MODEL_LABEL_PREFIX) && l.length > MODEL_LABEL_PREFIX.length)
+    ?.slice(MODEL_LABEL_PREFIX.length);
+  if (override) {
+    const profile = byName(override);
+    if (profile) return profile;
+  }
+
+  for (const rule of [...rules, ...DEFAULT_PROFILE_RULES]) {
+    if (!ruleMatches(rule, facts)) continue;
+    const profile = byName(rule.profile);
+    if (!profile) continue;
+    return override ? { ...profile, model: override } : profile;
+  }
+
+  // Unreachable unless every profile the rules point at is inactive: hard-fall back to built-ins.
+  const fallback = asResolved(BUILTIN_DEFAULT_PROFILE);
+  return override ? { ...fallback, model: override } : fallback;
+}

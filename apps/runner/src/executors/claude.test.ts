@@ -3,12 +3,12 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Issue, Run } from "@pm/sdk";
+import type { Issue, ResolvedAgentProfile, Run } from "@pm/sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { RunnerConfig } from "../config";
 import type { RunContext, RunnerApi } from "../types";
 import { run } from "../workspace/exec";
-import { buildPrompt, createClaudeExecutor, DISALLOWED_TOOLS, preflight } from "./claude";
+import { agentInvocation, buildPrompt, createClaudeExecutor, DISALLOWED_TOOLS, preflight } from "./claude";
 import { isAuthError, parseFinalMessage, parseStreamLine, type StreamState } from "./claude-stream";
 
 const FAKE = fileURLToPath(new URL("../../test/fixtures/fake-claude.mjs", import.meta.url));
@@ -111,6 +111,22 @@ describe("stream parsing", () => {
     expect(isAuthError("tests failed")).toBe(false);
   });
 
+  it("agentInvocation: the claim-time profile sets model/timeout/extra tool denials, env is the fallback (PM-38)", () => {
+    const env = { PM_CLAUDE_MODEL: "env-model", PM_AGENT_TIMEOUT_MS: "1234" };
+    expect(agentInvocation(null, env)).toMatchObject({ model: "env-model", timeoutMs: 1234 });
+    expect(agentInvocation(undefined, {})).toMatchObject({ model: undefined, timeoutMs: 60 * 60_000 });
+    const profile: ResolvedAgentProfile = {
+      name: "small",
+      model: "haiku",
+      maxAgentMinutes: 30,
+      reviewerModel: null,
+      extraDisallowedTools: ["Bash(forbidden:*)"],
+    };
+    const inv = agentInvocation(profile, env);
+    expect(inv).toMatchObject({ model: "haiku", timeoutMs: 30 * 60_000 });
+    expect(inv.disallowedTools).toEqual([...DISALLOWED_TOOLS, "Bash(forbidden:*)"]);
+  });
+
   it("prompt carries issue context, rules, prior feedback; push/gh/curl are denied", () => {
     const p = buildPrompt(
       { ref: "PM-9", title: "Search", description: "desc", acceptanceCriteria: "- q works" } as Issue,
@@ -166,7 +182,7 @@ describe("claude executor (fake claude binary + real git)", () => {
       delete process.env[k];
   });
 
-  function ctx(labels: string[] = []) {
+  function ctx(labels: string[] = [], profile: ResolvedAgentProfile | null = null) {
     const events: { type: string; message: string }[] = [];
     const issueComments: string[] = [];
     const config = {
@@ -178,6 +194,7 @@ describe("claude executor (fake claude binary + real git)", () => {
     } as unknown as RunnerConfig;
     const c: RunContext = {
       run: { id: "1234567890abcdef", attempt: 1 } as Run,
+      profile,
       issue: {
         ref: "T1-7",
         appKey: "T1",
@@ -227,6 +244,7 @@ describe("claude executor (fake claude binary + real git)", () => {
     expect(r.args).toEqual(
       expect.arrayContaining(["-p", "--output-format", "stream-json", "--permission-mode", "acceptEdits"]),
     );
+    expect(r.args).not.toContain("--model"); // no profile, no env override → CLI default
     // MCP config: agent token, 0600, outside the worktree, deleted afterwards
     expect(r.mcp.mode).toBe("600");
     expect(r.mcp.json.mcpServers.pm.url).toBe("https://pm.example/api/v1/mcp");
@@ -245,6 +263,27 @@ describe("claude executor (fake claude binary + real git)", () => {
     expect(prComments[0]).toContain("APPROVED");
     expect(prComments[0]).toContain("✅");
     expect(issueComments[0]).toBe(prComments[0]);
+  });
+
+  it("applies the claim-time profile: --model + extra disallowed tools for the worker, reviewer model for the reviewer (PM-38)", async () => {
+    const { c } = ctx([], {
+      name: "small",
+      model: "haiku",
+      maxAgentMinutes: 5,
+      reviewerModel: "sonnet",
+      extraDisallowedTools: ["Bash(forbidden:*)"],
+    });
+    const result = await executor()(c);
+    expect(result.status).toBe("succeeded");
+
+    const r = JSON.parse(readFileSync(report, "utf8"));
+    expect(r.args[r.args.indexOf("--model") + 1]).toBe("haiku");
+    const disallowed = r.args[r.args.indexOf("--disallowedTools") + 1];
+    expect(disallowed).toContain("Bash(forbidden:*)"); // profile extras…
+    expect(disallowed).toContain("Bash(git push:*)"); // …appended to the built-in denials
+
+    const rv = JSON.parse(readFileSync(`${report}.review`, "utf8"));
+    expect(rv.args[rv.args.indexOf("--model") + 1]).toBe("sonnet");
   });
 
   it("reviewer 'request changes' fails the run with the feedback, after the PR is opened", async () => {

@@ -7,7 +7,7 @@
  */
 import { chmod, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Issue } from "@pm/sdk";
+import type { Issue, ResolvedAgentProfile } from "@pm/sdk";
 import type { Executor, RunContext } from "../types";
 import { exec } from "../workspace/exec";
 import { type AgentStepResult, type PipelineDeps, runPipeline } from "../workspace/pipeline";
@@ -73,6 +73,23 @@ export const DISALLOWED_TOOLS = [
   "mcp__pm__update_issue",
 ];
 
+/**
+ * Model / timeout / tool policy for the agent step (PM-38): the claim-time profile wins,
+ * PM_CLAUDE_MODEL / PM_AGENT_TIMEOUT_MS env vars are the fallback, then built-in defaults.
+ */
+export function agentInvocation(
+  profile?: ResolvedAgentProfile | null,
+  env: NodeJS.ProcessEnv = process.env,
+): { model: string | undefined; timeoutMs: number; disallowedTools: string[] } {
+  return {
+    model: profile?.model ?? env.PM_CLAUDE_MODEL,
+    timeoutMs: profile?.maxAgentMinutes
+      ? profile.maxAgentMinutes * 60_000
+      : Number(env.PM_AGENT_TIMEOUT_MS ?? 60 * 60_000),
+    disallowedTools: [...DISALLOWED_TOOLS, ...(profile?.extraDisallowedTools ?? [])],
+  };
+}
+
 export function buildPrompt(issue: Issue, comments: { author: string; body: string }[]): string {
   const prior = comments
     .slice(-10)
@@ -137,6 +154,7 @@ export async function claudeAgentStep(ctx: RunContext, dir: string): Promise<Age
   // MCP config with the agent's own token lives OUTSIDE the worktree (never committed), 0600.
   const mcpPath = join(ctx.config.workRoot, `.mcp-${ctx.run.id}.json`);
   const agentToken = ctx.config.agentToken;
+  const invocation = agentInvocation(ctx.profile);
   const args = [
     "-p",
     buildPrompt(ctx.issue, comments),
@@ -148,9 +166,9 @@ export async function claudeAgentStep(ctx: RunContext, dir: string): Promise<Age
     "--allowedTools",
     ALLOWED_TOOLS.join(","),
     "--disallowedTools",
-    DISALLOWED_TOOLS.join(","),
+    invocation.disallowedTools.join(","),
   ];
-  if (process.env.PM_CLAUDE_MODEL) args.push("--model", process.env.PM_CLAUDE_MODEL);
+  if (invocation.model) args.push("--model", invocation.model);
   if (agentToken) {
     await writeFile(
       mcpPath,
@@ -175,7 +193,7 @@ export async function claudeAgentStep(ctx: RunContext, dir: string): Promise<Age
       cwd: dir,
       env: claudeEnv({ PM_ISSUE_REF: ctx.issue.ref }),
       signal: ctx.signal,
-      timeoutMs: Number(process.env.PM_AGENT_TIMEOUT_MS ?? 60 * 60_000),
+      timeoutMs: invocation.timeoutMs,
       onLine: (line, stream) => {
         if (stream === "stderr") {
           if (line.trim()) ctx.emit({ type: "log", message: line.slice(0, 1000) });
