@@ -41,12 +41,20 @@ export default async function AppPage({
         <span className="rounded bg-neutral-800 px-1.5 py-0.5 text-xs text-neutral-400">
           trust {app.trustLevel}
         </span>
-        <Link
-          href={`/apps/${app.key}/issues/new`}
-          className="ml-auto rounded-md border border-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-900"
-        >
-          New issue
-        </Link>
+        <div className="ml-auto flex gap-2">
+          <Link
+            href={`/apps/${app.key}/docs`}
+            className="rounded-md border border-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-900"
+          >
+            Docs
+          </Link>
+          <Link
+            href={`/apps/${app.key}/issues/new`}
+            className="rounded-md border border-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-900"
+          >
+            New issue
+          </Link>
+        </div>
       </header>
 
       <FilterBar values={filterFormValues(sp)} />
