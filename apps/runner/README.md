@@ -37,13 +37,19 @@ supervise: heartbeat every 30s (5-min lease) · batch events · abort on lost le
 
 ## Claude executor (`PM_EXECUTOR=claude`)
 
-Pipeline per run: fresh worktree on `agent/<ref>-<run>` from `origin/main` → `claude -p` headless (stream-json → run events) → commit → protected-path check → **runner-executed** `pnpm install && pnpm validate` → push → `gh pr create` → **reviewer gate (PM-26)** → cleanup.
+Pipeline per run: fresh worktree on `agent/<ref>-<run>` from `origin/main` → `claude -p` headless (stream-json → run events) → safe auto-format fix (`biome check --write`, never `--unsafe`) → commit → protected-path check → **runner-executed** `pnpm install && pnpm validate` → push → `gh pr create` → **reviewer gate (PM-26)** → cleanup.
 
 - **Subscription only:** `ANTHROPIC_*` env vars are stripped from the agent's environment, and a run is refused if the CLI reports any API-key source. Log in once with `claude` → `/login`.
 - **Preflight:** before every claim the runner checks `claude auth status`. If the CLI is logged out it doesn't claim, so attempts aren't burned.
-- **Tool allowlist:** file read/edit, `pnpm`, `node`, read-only and commit `git`, and the PM MCP tools. `git push`, `gh`, `curl`, `rm -rf` and `sudo` are denied; the runner pushes and opens PRs.
+- **Tool allowlist:** file read/edit, `pnpm`, `node`, read-only `git` plus `add`/`commit`/`fetch`/`checkout`, and the PM MCP tools. `git push`, `git remote`, `gh`, `curl`, `rm -rf` and `sudo` are denied; the runner pushes and opens PRs.
 - **Secrets:** runner/API tokens and cloud credentials are stripped from every child process. The MCP config holding the agent token is written outside the worktree (0600) and deleted after the run.
 - PRs are opened with your `gh` login for now (a GitHub App is tracked in PM-16).
+
+### Failed-run preservation (PM-49)
+
+Before the runner commits, it runs biome's safe auto-fixes (formatting + safe lint fixes only, never `--unsafe`) on the changed files, so an agent that forgot `pnpm format`/`pnpm lint` doesn't lose the whole run to the pre-commit hook's own `biome check --staged`. Any remaining (unfixable) lint error still fails validation exactly as before.
+
+If a run still fails after the agent produced changes — a rejected commit, a protected-path violation, or a failed validation step — the work is pushed to a disposable `failed/<ref>-<run>` branch (no PR) and linked in an issue comment, so the next attempt (or a human) can continue from it instead of starting over; the next attempt's prompt picks this up automatically via the issue's comment history. The worktree is still always cleaned up. This is **never** done for secrets-shaped failures — a gitleaks-rejected commit, or a violation touching `.env*` — so a secret never reaches even a disposable branch on the (public) remote. Review-gate ("request changes") failures need no extra preservation: that branch and its PR are already pushed and durable.
 
 ### Reviewer gate (PM-26)
 

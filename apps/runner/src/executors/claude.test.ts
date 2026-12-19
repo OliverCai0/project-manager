@@ -9,7 +9,9 @@ import type { RunnerConfig } from "../config";
 import { isInfraError } from "../outcome";
 import type { RunContext, RunnerApi } from "../types";
 import { run } from "../workspace/exec";
+import { failedBranchName } from "../workspace/pipeline";
 import {
+  ALLOWED_TOOLS,
   agentInvocation,
   buildPrompt,
   claudeAgentStep,
@@ -154,6 +156,23 @@ describe("stream parsing", () => {
     expect(DISALLOWED_TOOLS).toEqual(
       expect.arrayContaining(["Bash(git push:*)", "Bash(gh:*)", "Bash(curl:*)"]),
     );
+  });
+
+  it("surfaces a previous attempt's preserved failed branch, and the agent may fetch/checkout it (PM-49)", () => {
+    const failedBranch = failedBranchName("PM-49", "abcdef1234567890");
+    const p = buildPrompt({ ref: "PM-49", title: "Fix it" } as Issue, [
+      {
+        author: "runner",
+        body: [
+          `**Run failed** (attempt 1) — work preserved on branch \`${failedBranch}\`: https://github.com/o/r/tree/${failedBranch}`,
+          "**Why:** validation failed: pnpm validate (exit 1)",
+          "The next attempt (or a human) may continue from this branch instead of starting over.",
+        ].join("\n\n"),
+      },
+    ]);
+    expect(p).toContain(failedBranch);
+    expect(p).toContain("may continue from this branch instead of starting over");
+    expect(ALLOWED_TOOLS).toEqual(expect.arrayContaining(["Bash(git fetch:*)", "Bash(git checkout:*)"]));
   });
 
   it("includes north star when provided", () => {

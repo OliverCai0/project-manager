@@ -36,6 +36,10 @@ export const ALLOWED_TOOLS = [
   "Bash(git show:*)",
   "Bash(git add:*)",
   "Bash(git commit:*)",
+  // So an attempt can start from a previous attempt's preserved `failed/<ref>-<run>` branch
+  // (PM-49) without needing `git push`/`git remote`, which stay denied below.
+  "Bash(git fetch:*)",
+  "Bash(git checkout:*)",
   "Bash(ls:*)",
   "Bash(cat:*)",
   "Bash(head:*)",
