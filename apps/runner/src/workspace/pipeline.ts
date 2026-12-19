@@ -110,6 +110,13 @@ export interface PipelineDeps {
   remote?: string;
   validateTimeoutMs?: number;
   checksTimeoutMs?: number;
+  /**
+   * Safe auto-format of the changed files before the runner's own commit (PM-49): the agent is
+   * never trusted to run `pnpm format`/`pnpm lint` itself. Formatting + safe fixes only — never
+   * `--unsafe`. Exit status is ignored: a remaining unfixable lint error still fails at the
+   * pre-commit hook (or the validation ladder) below. Default: `pnpm exec biome check --write`.
+   */
+  formatFix?: (opts: { dir: string; files: string[]; signal?: AbortSignal }) => Promise<void>;
 }
 
 export const DEFAULT_VALIDATION = [
@@ -269,6 +276,91 @@ async function ghRevertPr(opts: {
   });
 }
 
+async function defaultFormatFix(opts: { dir: string; files: string[]; signal?: AbortSignal }): Promise<void> {
+  if (!opts.files.length) return;
+  await exec("pnpm", ["exec", "biome", "check", "--write", "--no-errors-on-unmatched", ...opts.files], {
+    cwd: opts.dir,
+    env: sanitizedEnv(VALIDATION_ENV),
+    signal: opts.signal,
+    timeoutMs: 2 * 60_000,
+  });
+}
+
+export function failedBranchName(issueRef: string, runId: string): string {
+  return `failed/${issueRef.toLowerCase()}-${runId.slice(0, 8)}`;
+}
+
+/**
+ * Preserve an agent's work after a failure the agent could not have anticipated (commit
+ * rejected by the pre-commit hook, protected paths, validation, or a reviewer's "request
+ * changes") — PM-49. Pushes the worktree's current HEAD to `failed/<ref>-<run>` (no PR) and
+ * comments the branch on the issue so the next attempt or a human can continue from it instead
+ * of starting over. Never called when the commit was rejected for a gitleaks/secret finding —
+ * that work must never reach the (public) remote.
+ */
+async function preserveAndFail(
+  ctx: RunContext,
+  opts: {
+    dir: string;
+    remote: string;
+    error: string;
+    usage?: RunUsage;
+    branch?: string;
+    prUrl?: string;
+    /** Set when nothing is committed yet (the hook rejected the runner's final commit). */
+    commitTitle?: string;
+  },
+): Promise<ExecutionResult> {
+  const { issue, run: runRow } = ctx;
+  const failedBranch = failedBranchName(issue.ref, runRow.id);
+  try {
+    if (opts.commitTitle) {
+      await run(
+        "git",
+        [
+          "-c",
+          "user.name=PM Agent",
+          "-c",
+          "user.email=agent@project-manager.invalid",
+          "commit",
+          "--no-verify",
+          "-q",
+          "-m",
+          opts.commitTitle,
+        ],
+        opts.dir,
+      );
+    }
+    await run("git", ["push", opts.remote, `HEAD:refs/heads/${failedBranch}`], opts.dir, ctx.signal);
+    const body = [
+      `**Run ${runRow.id.slice(0, 8)} failed** (attempt ${runRow.attempt})`,
+      opts.error,
+      `Work preserved on \`${failedBranch}\` — the next attempt (or a human) can continue from it instead of starting over.`,
+      "🤖 Project Manager runner (PM-49)",
+    ].join("\n\n");
+    await ctx.api.addComment(issue.ref, { body }).catch((err) => {
+      ctx.log.warn("failed to comment preserved-branch link", {
+        run: runRow.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+    return {
+      status: "failed",
+      error: opts.error,
+      usage: opts.usage,
+      branch: opts.branch,
+      prUrl: opts.prUrl,
+      preservedBranch: failedBranch,
+    };
+  } catch (err) {
+    ctx.log.warn("failed to preserve failed work", {
+      run: runRow.id,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return { status: "failed", error: opts.error, usage: opts.usage, branch: opts.branch, prUrl: opts.prUrl };
+  }
+}
+
 function addNum(a?: number, b?: number): number | undefined {
   return a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
 }
@@ -352,25 +444,46 @@ export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<
       return { status: isInfraError(error) ? "cancelled" : "failed", error, usage, branch };
     }
 
-    // 3. Commit anything the agent left uncommitted.
+    // 3. Auto-format safe fixes (PM-49), then commit anything the agent left uncommitted. The
+    // agent is never trusted to run `pnpm format`/`pnpm lint` itself — a formatting-only diff
+    // must never be the reason the runner's own commit is rejected by the pre-commit hook.
     await run("git", ["add", "-A"], dir);
+    const touched = parseNameStatus(await run("git", ["diff", "--name-status", `${remote}/${base}`], dir))
+      .filter((f) => f.status !== "D")
+      .map((f) => f.path);
+    if (touched.length) {
+      step("auto-formatting changed files", { files: touched.length });
+      await (deps.formatFix ?? defaultFormatFix)({ dir, files: touched, signal: ctx.signal });
+      await run("git", ["add", "-A"], dir);
+    }
     const dirty = (await exec("git", ["diff", "--cached", "--quiet"], { cwd: dir })).code !== 0;
     const title = agent.title?.trim() || `${issue.ref}: ${issue.title}`;
     if (dirty) {
-      await run(
-        "git",
-        [
-          "-c",
-          "user.name=PM Agent",
-          "-c",
-          "user.email=agent@project-manager.invalid",
-          "commit",
-          "-q",
-          "-m",
-          title,
-        ],
-        dir,
-      );
+      try {
+        await run(
+          "git",
+          [
+            "-c",
+            "user.name=PM Agent",
+            "-c",
+            "user.email=agent@project-manager.invalid",
+            "commit",
+            "-q",
+            "-m",
+            title,
+          ],
+          dir,
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const error = `commit rejected by the pre-commit hook: ${message}`;
+        // A secret must never reach the (public) remote, even on a "preserved" branch: gitleaks
+        // rejections are never pushed — the work is lost with the worktree, same as a clean fail.
+        if (/gitleaks/i.test(message)) return { status: "failed", error, usage, branch };
+        // Awaited (not just returned): `finally` below must not delete the worktree before the
+        // push to failed/<ref>-<run> inside preserveAndFail has actually happened.
+        return await preserveAndFail(ctx, { dir, remote, error, usage, branch, commitTitle: title });
+      }
     }
     const files: ChangedFile[] = parseNameStatus(
       await run("git", ["diff", "--name-status", `${remote}/${base}...HEAD`], dir),
@@ -382,12 +495,13 @@ export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<
     const violations = protectedViolations(files, issue.labels);
     if (violations.length) {
       ctx.emit({ type: "validation", message: "protected paths modified", data: { violations } });
-      return {
-        status: "failed",
-        error: `protected paths modified without the allow-protected label: ${violations.join(", ")}`,
+      return await preserveAndFail(ctx, {
+        dir,
+        remote,
         usage,
         branch,
-      };
+        error: `protected paths modified without the allow-protected label: ${violations.join(", ")}`,
+      });
     }
 
     // 5. Validation ladder, executed by the runner (never trusted to the agent). The agent could
@@ -411,7 +525,13 @@ export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<
         data: { ok: r.code === 0, durationMs: Date.now() - startedAt, tail: r.tail.slice(-8000) },
       });
       if (r.code !== 0) {
-        return { status: "failed", error: `validation failed: ${label} (exit ${r.code})`, usage, branch };
+        return await preserveAndFail(ctx, {
+          dir,
+          remote,
+          usage,
+          branch,
+          error: `validation failed: ${label} (exit ${r.code})`,
+        });
       }
     }
 
@@ -477,14 +597,17 @@ export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<
       await tolerate("posting review issue comment", () => ctx.api.addComment(issue.ref, { body: comment }));
       if (review.verdict === "request_changes") {
         // Failing the run makes the API requeue the issue to `todo` and bump its attempt count;
-        // the feedback is on the issue (comment above) for the next attempt's prompt.
-        return {
-          status: "failed",
-          error: `reviewer requested changes: ${(review.feedback ?? "see review comment").slice(0, 2000)}`,
+        // the feedback is on the issue (comment above) for the next attempt's prompt. The branch
+        // is already pushed (it has an open PR), but it's also preserved under failed/<ref>-<run>
+        // (PM-49) for a single, predictable place to find unfinished work.
+        return await preserveAndFail(ctx, {
+          dir,
+          remote,
           usage,
           branch,
           prUrl,
-        };
+          error: `reviewer requested changes: ${(review.feedback ?? "see review comment").slice(0, 2000)}`,
+        });
       }
       // Auto-merge gate (PM-25): approval + autoMerge on + deterministically low-risk + green
       // checks → squash-merge and the issue moves to done. Every other outcome leaves the issue

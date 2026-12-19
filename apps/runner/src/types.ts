@@ -47,6 +47,8 @@ export interface ExecutionResult {
   usage?: RunUsage;
   /** Issue state to set after a successful run (default: in_review). */
   nextIssueState?: "in_review" | "done";
+  /** Set when a failure after the agent produced changes preserved its work (PM-49). */
+  preservedBranch?: string;
 }
 
 export type Executor = ((ctx: RunContext) => Promise<ExecutionResult>) & {
