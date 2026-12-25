@@ -5,6 +5,7 @@ import {
   openAgentPrGate,
   PREVIEW_STATUS_CONTEXT,
   type PreviewDeployment,
+  runPreviewSweepLoop,
   sweepPreviews,
   type VercelClient,
 } from "./preview-sweep";
@@ -167,6 +168,51 @@ describe("sweepPreviews", () => {
 
     expect(github.statuses).toEqual([]);
     expect(result.statuses).toEqual([]);
+  });
+});
+
+describe("runPreviewSweepLoop", () => {
+  it("logs a persistent failure once, not on every sweep (PM-50)", async () => {
+    const warnings: { msg: string; data?: Record<string, unknown> }[] = [];
+    const log: Logger = { ...quiet, warn: (msg, data) => warnings.push({ msg, data }) };
+    const controller = new AbortController();
+    let sweeps = 0;
+    const sweep = async () => {
+      sweeps++;
+      if (sweeps >= 4) controller.abort();
+      throw new Error("vercel GET /v6/deployments → 403: still invalid after refresh");
+    };
+
+    await runPreviewSweepLoop({ intervalMs: 0, signal: controller.signal, log, sweep });
+
+    expect(sweeps).toBe(4);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({ msg: "preview sweep failed" });
+  });
+
+  it("logs again once the failure reason changes, and logs recovery once it clears", async () => {
+    const events: { msg: string; data?: Record<string, unknown> }[] = [];
+    const log: Logger = {
+      ...quiet,
+      warn: (msg, data) => events.push({ msg, data }),
+      info: (msg, data) => events.push({ msg, data }),
+    };
+    const controller = new AbortController();
+    let sweeps = 0;
+    const sweep = async () => {
+      sweeps++;
+      if (sweeps === 1) throw new Error("auth failure A");
+      if (sweeps === 2) throw new Error("auth failure A");
+      if (sweeps === 3) throw new Error("auth failure B");
+      if (sweeps === 4) return { deleted: [], statuses: [] };
+      controller.abort();
+      return { deleted: [], statuses: [] };
+    };
+
+    await runPreviewSweepLoop({ intervalMs: 0, signal: controller.signal, log, sweep });
+
+    expect(events.filter((e) => e.msg === "preview sweep failed")).toHaveLength(2);
+    expect(events.filter((e) => e.msg === "preview sweep recovered")).toHaveLength(1);
   });
 });
 
