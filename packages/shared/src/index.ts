@@ -187,6 +187,7 @@ export type UpsertDocumentInput = z.infer<typeof UpsertDocumentInput>;
 
 export const ListDocumentsQuery = z.object({
   kind: DocKind.optional(),
+  status: DocStatus.optional(),
   tag: z.string().optional(),
   /** Case-insensitive substring match on slug, title and body. */
   q: z.string().max(200).optional(),

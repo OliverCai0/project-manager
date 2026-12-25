@@ -20,6 +20,7 @@ export async function listDocuments(db: Db, appKey: string, q: ListDocumentsQuer
   const app = await getAppByKey(db, appKey);
   const where = [eq(documents.appId, app.id)];
   if (q.kind) where.push(eq(documents.kind, q.kind));
+  if (q.status) where.push(eq(documents.status, q.status));
   if (q.tag) where.push(sql`${q.tag} = any(${documents.tags})`);
   if (q.q) {
     const pattern = `%${q.q.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")}%`;
@@ -56,9 +57,9 @@ export async function createDocument(
   appKey: string,
   input: CreateDocumentInput,
 ): Promise<DocumentDto> {
-  // Agents cannot create with status accepted
-  if (input.status === "accepted" && actor.startsWith("agent:")) {
-    throw new ApiError(403, "forbidden", `Agents cannot set document status to accepted`);
+  // Only the owner (a user: principal) may accept a document; agents and runners cannot.
+  if (input.status === "accepted" && !actor.startsWith("user:")) {
+    throw new ApiError(403, "forbidden", `Only the owner can set document status to accepted`);
   }
 
   const app = await getAppByKey(db, appKey);
@@ -97,14 +98,14 @@ export async function updateDocument(
 ): Promise<DocumentDto> {
   const current = await getDocument(db, appKey, slug);
 
-  // Agents cannot modify accepted docs
-  if (current.status === "accepted" && actor.startsWith("agent:")) {
-    throw new ApiError(403, "forbidden", `Agents cannot modify accepted documents`);
+  // Only the owner (a user: principal) may modify an already-accepted doc.
+  if (current.status === "accepted" && !actor.startsWith("user:")) {
+    throw new ApiError(403, "forbidden", `Only the owner can modify accepted documents`);
   }
 
-  // Agents cannot set status to accepted
-  if (input.status === "accepted" && actor.startsWith("agent:")) {
-    throw new ApiError(403, "forbidden", `Agents cannot set document status to accepted`);
+  // Only the owner (a user: principal) may accept a document; agents and runners cannot.
+  if (input.status === "accepted" && !actor.startsWith("user:")) {
+    throw new ApiError(403, "forbidden", `Only the owner can set document status to accepted`);
   }
 
   const changes: Record<string, { from: unknown; to: unknown }> = {};
@@ -154,9 +155,9 @@ export async function upsertDocument(
   appKey: string,
   input: UpsertDocumentInput,
 ): Promise<{ document: DocumentDto; created: boolean }> {
-  // Agents cannot set status to accepted
-  if (input.status === "accepted" && actor.startsWith("agent:")) {
-    throw new ApiError(403, "forbidden", `Agents cannot set document status to accepted`);
+  // Only the owner (a user: principal) may accept a document; agents and runners cannot.
+  if (input.status === "accepted" && !actor.startsWith("user:")) {
+    throw new ApiError(403, "forbidden", `Only the owner can set document status to accepted`);
   }
 
   const app = await getAppByKey(db, appKey); // 404 for unknown app regardless of branch

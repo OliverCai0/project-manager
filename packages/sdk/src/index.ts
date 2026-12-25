@@ -303,9 +303,13 @@ export class PmClient {
   }
 
   // documents
-  async listDocuments(appKey: string, q: { kind?: string; tag?: string; q?: string; limit?: number } = {}) {
+  async listDocuments(
+    appKey: string,
+    q: { kind?: string; status?: string; tag?: string; q?: string; limit?: number } = {},
+  ) {
     const params = new URLSearchParams();
     if (q.kind) params.set("kind", q.kind);
+    if (q.status) params.set("status", q.status);
     if (q.tag) params.set("tag", q.tag);
     if (q.q) params.set("q", q.q);
     if (q.limit) params.set("limit", String(q.limit));

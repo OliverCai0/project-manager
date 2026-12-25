@@ -10,6 +10,7 @@ import { isInfraError } from "../outcome";
 import type { RunContext, RunnerApi } from "../types";
 import { run } from "../workspace/exec";
 import {
+  ALLOWED_TOOLS,
   agentInvocation,
   buildPrompt,
   claudeAgentStep,
@@ -21,6 +22,13 @@ import { isAuthError, parseFinalMessage, parseStreamLine, type StreamState } fro
 
 const FAKE = fileURLToPath(new URL("../../test/fixtures/fake-claude.mjs", import.meta.url));
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
+
+interface FakeDoc {
+  title: string;
+  body: string;
+  status: string;
+  updatedAt: string;
+}
 
 describe("stream parsing", () => {
   it("maps init, assistant text/tool use and result to events + usage", () => {
@@ -156,6 +164,20 @@ describe("stream parsing", () => {
     );
   });
 
+  it("tells the agent about a branch preserved from a failed attempt and allows git fetch (PM-49)", () => {
+    const p = buildPrompt({ ref: "PM-49", title: "x" } as Issue, [
+      {
+        author: "runner:macbook",
+        body: "**Run abcdef12 failed** (attempt 1)\n\nvalidation failed: pnpm validate (exit 1)\n\nWork preserved on `failed/pm-49-abcdef12` — the next attempt (or a human) can continue from it instead of starting over.",
+      },
+    ]);
+    expect(p).toContain("failed/pm-49-abcdef12");
+    expect(p).toContain("`failed/<ref>-<run>`");
+    expect(p).toContain("git fetch origin <branch>");
+    expect(ALLOWED_TOOLS).toEqual(expect.arrayContaining(["Bash(git fetch:*)"]));
+    expect(DISALLOWED_TOOLS).not.toEqual(expect.arrayContaining(["Bash(git fetch:*)"]));
+  });
+
   it("includes north star when provided", () => {
     const northStar = { title: "Vision", body: "Build the best product." };
     const p = buildPrompt({ ref: "PM-10", title: "Feature" } as Issue, [], northStar);
@@ -223,7 +245,17 @@ describe("claude executor (fake claude binary + real git)", () => {
       delete process.env[k];
   });
 
-  function ctx(labels: string[] = [], profile: ResolvedAgentProfile | null = null) {
+  // Mimics the server's listDocuments filtering/ordering (status match, newest-updated first)
+  // so tests can prove the runner asks for and uses only the accepted north star.
+  function fakeListDocuments(docs: FakeDoc[]) {
+    return async (_appKey: string, q: { status?: string; limit?: number }) =>
+      docs
+        .filter((d) => !q.status || d.status === q.status)
+        .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
+        .slice(0, q.limit ?? docs.length);
+  }
+
+  function ctx(labels: string[] = [], profile: ResolvedAgentProfile | null = null, docs: FakeDoc[] = []) {
     const events: { type: string; message: string }[] = [];
     const issueComments: string[] = [];
     const config = {
@@ -247,7 +279,7 @@ describe("claude executor (fake claude binary + real git)", () => {
       api: {
         listComments: async () => [],
         addComment: async (_ref: string, input: { body: string }) => issueComments.push(input.body),
-        listDocuments: async () => [],
+        listDocuments: fakeListDocuments(docs),
         getDocument: async () => ({ body: "", title: "" }) as any,
       } as unknown as RunnerApi,
       signal: new AbortController().signal,
@@ -387,6 +419,32 @@ describe("claude executor (fake claude binary + real git)", () => {
 
   it("preflight passes when logged in", async () => {
     expect(await preflight()).toBeNull();
+  });
+
+  it("worker prompt uses only the accepted north star, ignoring a newer draft (PM-48)", async () => {
+    await mkdir(workRoot, { recursive: true });
+    const { c } = ctx([], null, [
+      { title: "Draft NS", body: "DRAFT_MARKER", status: "draft", updatedAt: "2026-01-03T00:00:00Z" },
+      {
+        title: "Older accepted NS",
+        body: "OLD_ACCEPTED_MARKER",
+        status: "accepted",
+        updatedAt: "2026-01-01T00:00:00Z",
+      },
+      {
+        title: "Newer accepted NS",
+        body: "NEW_ACCEPTED_MARKER",
+        status: "accepted",
+        updatedAt: "2026-01-02T00:00:00Z",
+      },
+    ]);
+    const result = await claudeAgentStep(c, clone);
+    expect(result.ok).toBe(true);
+    const r = JSON.parse(readFileSync(report, "utf8"));
+    const prompt = r.args[r.args.indexOf("-p") + 1] as string;
+    expect(prompt).toContain("NEW_ACCEPTED_MARKER");
+    expect(prompt).not.toContain("DRAFT_MARKER");
+    expect(prompt).not.toContain("OLD_ACCEPTED_MARKER");
   });
 
   it("kills a stalled agent (no stream event for the stall window) and classifies it as infra (PM-46)", async () => {
