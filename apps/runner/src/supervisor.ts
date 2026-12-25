@@ -5,6 +5,7 @@
 import type { Issue, ResolvedAgentProfile, Run, RunEventInput } from "@pm/sdk";
 import type { RunnerConfig } from "./config";
 import { keepAwake } from "./keep-awake";
+import { beginCodingRun } from "./llm/active-run-tracker";
 import type { ExecutionResult, Executor, Logger, RunnerApi } from "./types";
 
 export interface SuperviseOptions {
@@ -61,6 +62,7 @@ export async function superviseRun(opts: SuperviseOptions): Promise<ExecutionRes
   };
 
   const releaseAwake = keepAwake();
+  const releaseCodingRun = beginCodingRun();
   await heartbeat("running");
   const hbTimer = setInterval(() => void heartbeat(), config.heartbeatIntervalMs);
   const flushTimer = setInterval(() => void flush(), opts.flushIntervalMs ?? 2000);
@@ -93,6 +95,7 @@ export async function superviseRun(opts: SuperviseOptions): Promise<ExecutionRes
     clearInterval(hbTimer);
     clearInterval(flushTimer);
     releaseAwake();
+    releaseCodingRun();
     opts.shutdown.removeEventListener("abort", onShutdown);
   }
 
