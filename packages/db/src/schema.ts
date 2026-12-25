@@ -1,4 +1,15 @@
-import { DOC_KINDS, DOC_STATUSES, ISSUE_STATES, RISK_LEVELS, RUN_STATUSES, TRUST_LEVELS } from "@pm/shared";
+import {
+  CHAT_MESSAGE_ROLES,
+  CHAT_THREAD_STATUSES,
+  DOC_KINDS,
+  DOC_STATUSES,
+  DRAFT_STATUSES,
+  ISSUE_STATES,
+  type IssueDraft,
+  RISK_LEVELS,
+  RUN_STATUSES,
+  TRUST_LEVELS,
+} from "@pm/shared";
 import { sql } from "drizzle-orm";
 import {
   bigserial,
@@ -22,6 +33,9 @@ export const trustLevel = pgEnum("trust_level", TRUST_LEVELS);
 export const runStatus = pgEnum("run_status", RUN_STATUSES);
 export const docKind = pgEnum("doc_kind", DOC_KINDS);
 export const docStatus = pgEnum("doc_status", DOC_STATUSES);
+export const chatThreadStatus = pgEnum("chat_thread_status", CHAT_THREAD_STATUSES);
+export const chatMessageRole = pgEnum("chat_message_role", CHAT_MESSAGE_ROLES);
+export const chatDraftStatus = pgEnum("chat_draft_status", DRAFT_STATUSES);
 
 const timestamps = {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -297,6 +311,47 @@ export const documentRevisions = pgTable(
   (t) => [index("document_revisions_doc_idx").on(t.documentId, t.id)],
 );
 
+/** A chat thread the owner has with the assistant about one app (PM-42). */
+export const chatThreads = pgTable(
+  "chat_threads",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    appId: uuid("app_id")
+      .notNull()
+      .references(() => apps.id, { onDelete: "cascade" }),
+    title: text("title"),
+    status: chatThreadStatus("status").notNull().default("idle"),
+    /** Set (and refreshed) while the UI has this thread's panel open; drives the runner's poll cadence. */
+    uiActiveAt: timestamp("ui_active_at", { withTimezone: true }),
+    /** Short lease (PM-42): a runner claimed this thread and is drafting a reply until this time. */
+    answeringUntil: timestamp("answering_until", { withTimezone: true }),
+    createdBy: text("created_by").notNull(),
+    ...timestamps,
+  },
+  (t) => [index("chat_threads_app_idx").on(t.appId, t.updatedAt)],
+);
+
+/** One message in a chat thread; an assistant message may carry a proposed issue draft. */
+export const chatMessages = pgTable(
+  "chat_messages",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    threadId: uuid("thread_id")
+      .notNull()
+      .references(() => chatThreads.id, { onDelete: "cascade" }),
+    role: chatMessageRole("role").notNull(),
+    content: text("content").notNull(),
+    draft: jsonb("draft").$type<IssueDraft>(),
+    /** Set only when `draft` is present; "created" once the owner confirms via create-issue. */
+    draftStatus: chatDraftStatus("draft_status"),
+    /** Ref of the issue created from this message's draft, once confirmed. */
+    draftIssueRef: text("draft_issue_ref"),
+    createdBy: text("created_by").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("chat_messages_thread_idx").on(t.threadId, t.id)],
+);
+
 /** Global key/value settings (e.g. "runners.paused"). */
 export const settings = pgTable("settings", {
   key: text("key").primaryKey(),
@@ -317,3 +372,5 @@ export type Run = typeof runs.$inferSelect;
 export type RunEvent = typeof runEvents.$inferSelect;
 export type Document = typeof documents.$inferSelect;
 export type DocumentRevision = typeof documentRevisions.$inferSelect;
+export type ChatThread = typeof chatThreads.$inferSelect;
+export type ChatMessage = typeof chatMessages.$inferSelect;

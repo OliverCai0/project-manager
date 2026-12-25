@@ -5,6 +5,7 @@
  */
 import { CLAUDE_BIN, claudeEnv } from "../executors/claude-cli";
 import { exec } from "../workspace/exec";
+import { type ChatReply, ChatReplySchema } from "./chat-reply";
 import { ISSUE_DRAFT_SYSTEM_PROMPT, type IssueDraft, IssueDraftSchema } from "./issue-draft";
 import type { ChatMessage } from "./ollama-client";
 
@@ -46,4 +47,35 @@ export async function draftIssueViaClaude(
   }
   const json = JSON.parse(extractJson(r.stdout));
   return IssueDraftSchema.parse(json);
+}
+
+/** Same fallback, for a chat reply (PM-42): the system prompt comes from `buildChatSystemPrompt`. */
+export function buildChatFallbackPrompt(conversation: ChatMessage[], system: string): string {
+  const transcript = conversation.map((m) => `${m.role}: ${m.content}`).join("\n\n");
+  return [
+    system,
+    "",
+    "## Conversation",
+    transcript,
+    "",
+    "Respond with ONLY the JSON object, no prose, no markdown fences.",
+  ].join("\n");
+}
+
+export async function chatReplyViaClaude(
+  conversation: ChatMessage[],
+  system: string,
+  deps: ClaudeFallbackDeps = {},
+): Promise<ChatReply> {
+  const run = deps.exec ?? exec;
+  const r = await run(
+    CLAUDE_BIN(),
+    ["-p", buildChatFallbackPrompt(conversation, system), "--allowedTools", ""],
+    { cwd: process.cwd(), env: claudeEnv(), timeoutMs: deps.timeoutMs ?? 60_000 },
+  );
+  if (r.code !== 0) {
+    throw new Error(`claude -p fallback failed (exit ${r.code}): ${r.tail.slice(-500)}`);
+  }
+  const json = JSON.parse(extractJson(r.stdout));
+  return ChatReplySchema.parse(json);
 }

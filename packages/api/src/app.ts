@@ -2,9 +2,12 @@ import { apiTokens, type Db, hashToken } from "@pm/db";
 import {
   AddDependencyInput,
   AppendRunEventsInput,
+  ClaimChatThreadInput,
   ClaimRunInput,
   CreateAgentProfileInput,
   CreateAppInput,
+  CreateChatMessageInput,
+  CreateChatThreadInput,
   CreateCommentInput,
   CreateDocumentInput,
   CreateIssueInput,
@@ -15,6 +18,7 @@ import {
   RunHeartbeatInput,
   RunnerHeartbeatInput,
   RunStatus,
+  SetChatThreadActiveInput,
   SetPauseInput,
   type TokenScope,
   UpdateAgentProfileInput,
@@ -37,6 +41,16 @@ import {
   listApps,
   updateApp,
 } from "./services/apps";
+import {
+  claimChatThread,
+  createChatThread,
+  createIssueFromDraft,
+  getChatThread,
+  listChatMessages,
+  listChatThreads,
+  postChatMessage,
+  setChatThreadActive,
+} from "./services/chat";
 import {
   createDocument,
   getDocument,
@@ -79,7 +93,7 @@ import {
   runnerHeartbeat,
   setPauseState,
 } from "./services/runs";
-import { type SseOptions, streamRunEvents } from "./sse";
+import { type SseOptions, streamChatMessages, streamRunEvents } from "./sse";
 import { API_VERSION } from "./version";
 
 export { API_VERSION } from "./version";
@@ -301,6 +315,70 @@ export function createApi(opts: CreateApiOptions) {
   app.get("/issues/:ref/activity", read, async (c) => {
     const issue = await resolveIssue(opts.getDb(), c.req.param("ref"));
     return c.json({ activity: await listIssueActivity(opts.getDb(), issue.id) });
+  });
+
+  // ---- chat (PM-42) ----
+  app.get("/apps/:key/chat/threads", read, async (c) =>
+    c.json({ threads: await listChatThreads(opts.getDb(), c.req.param("key")) }),
+  );
+
+  app.post("/apps/:key/chat/threads", write, async (c) => {
+    const input = parse(CreateChatThreadInput, await jsonBody(c));
+    return c.json(
+      await createChatThread(opts.getDb(), c.get("principal").id, c.req.param("key"), input),
+      201,
+    );
+  });
+
+  app.get("/chat/threads/:id", read, async (c) =>
+    c.json(await getChatThread(opts.getDb(), c.req.param("id"))),
+  );
+
+  app.patch("/chat/threads/:id/active", write, async (c) => {
+    const input = parse(SetChatThreadActiveInput, await jsonBody(c));
+    return c.json(await setChatThreadActive(opts.getDb(), c.req.param("id"), input));
+  });
+
+  app.get("/chat/threads/:id/messages", read, async (c) => {
+    const after = Number(c.req.query("after") ?? 0) || 0;
+    return c.json({ messages: await listChatMessages(opts.getDb(), c.req.param("id"), after) });
+  });
+
+  app.post("/chat/threads/:id/messages", write, async (c) => {
+    const input = parse(CreateChatMessageInput, await jsonBody(c));
+    return c.json(await postChatMessage(opts.getDb(), c.get("principal").id, c.req.param("id"), input), 201);
+  });
+
+  // Live stream for one thread. Hobby-safe SSE; same bounded-window/reconnect pattern as PM-17.
+  app.get("/chat/threads/:id/messages/stream", read, async (c) => {
+    const db = opts.getDb();
+    const threadId = c.req.param("id");
+    await getChatThread(db, threadId); // 404 as JSON before committing to a stream
+    const resume = c.req.header("last-event-id") ?? c.req.query("after");
+    const after = Number(resume ?? 0) || 0;
+    return c.newResponse(streamChatMessages(db, threadId, after, opts.sse, c.req.raw.signal), 200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    });
+  });
+
+  // Owner confirmation (AC: no issue is created without it): creates the issue via the same
+  // service as everywhere else and best-effort resolves the draft's suggested dependencies.
+  app.post("/chat/threads/:id/messages/:messageId/create-issue", write, async (c) => {
+    const messageId = Number(c.req.param("messageId"));
+    if (!Number.isInteger(messageId)) throw new ApiError(400, "bad_request", "Invalid message id");
+    return c.json(
+      await createIssueFromDraft(opts.getDb(), c.get("principal").id, c.req.param("id"), messageId),
+      201,
+    );
+  });
+
+  // Runner-side: claim the oldest thread awaiting a reply across these apps.
+  app.post("/chat/threads/claim", write, async (c) => {
+    const input = parse(ClaimChatThreadInput, await jsonBody(c));
+    return c.json(await claimChatThread(opts.getDb(), input));
   });
 
   // ---- agent profiles & routing rules (PM-38) ----

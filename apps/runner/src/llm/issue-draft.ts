@@ -1,22 +1,13 @@
 /**
  * The structured output a model (local or `claude -p`) produces when turning a conversation
- * into an issue draft (PM-40). Richer than `CreateIssueInput` (array criteria/dependencies,
- * which read better in a chat UI) — `toCreateIssueInput` flattens it to what the API accepts;
- * dependencies are applied separately via `add_dependency` once the issue exists.
+ * into an issue draft (PM-40). The schema itself lives in `@pm/shared` (`IssueDraftSchema`) so
+ * the runner and the chat API (PM-42, which persists and validates these drafts) can't drift;
+ * this module adds the Ollama-specific JSON Schema encoding and the drafting system prompt.
  */
-import { CreateIssueInput, Priority, RiskLevel } from "@pm/shared";
+import { IssueDraftSchema } from "@pm/shared";
 import { z } from "zod";
 
-export const IssueDraftSchema = z.object({
-  title: z.string().min(1).max(300),
-  description: z.string().min(1).max(100_000),
-  acceptanceCriteria: z.array(z.string().min(1).max(2000)).min(1).max(20),
-  priority: Priority,
-  riskLevel: RiskLevel,
-  labels: z.array(z.string().min(1).max(50)).max(20).default([]),
-  dependencies: z.array(z.string().min(1).max(200)).max(20).default([]),
-});
-export type IssueDraft = z.infer<typeof IssueDraftSchema>;
+export { type IssueDraft, IssueDraftSchema, toCreateIssueInput } from "@pm/shared";
 
 /**
  * Ollama (llama.cpp) compiles `format` into a GBNF grammar with a bounded string-repetition
@@ -24,10 +15,11 @@ export type IssueDraft = z.infer<typeof IssueDraftSchema>;
  * just being slow. The real `IssueDraftSchema` keeps its generous limits for validation —
  * only the hint sent to Ollama needs capping.
  */
-const OLLAMA_MAX_LENGTH_CAP = 1000;
+export const OLLAMA_MAX_LENGTH_CAP = 1000;
 
+/** Shared with chat-reply.ts (PM-42), whose JSON schema nests this same `IssueDraftSchema`. */
 // biome-ignore lint/suspicious/noExplicitAny: walking an arbitrary JSON Schema tree
-function capMaxLength(node: any): any {
+export function capMaxLength(node: any): any {
   if (Array.isArray(node)) return node.map(capMaxLength);
   if (node && typeof node === "object") {
     const out: Record<string, unknown> = {};
@@ -54,14 +46,3 @@ export const ISSUE_DRAFT_SYSTEM_PROMPT = [
   "and any dependencies the conversation mentions (as free-text references, or an empty list).",
   "Output ONLY the JSON object — no prose, no markdown fences.",
 ].join(" ");
-
-export function toCreateIssueInput(draft: IssueDraft): CreateIssueInput {
-  return CreateIssueInput.parse({
-    title: draft.title,
-    description: draft.description,
-    acceptanceCriteria: draft.acceptanceCriteria.map((c) => `- ${c}`).join("\n"),
-    priority: draft.priority,
-    riskLevel: draft.riskLevel,
-    labels: draft.labels,
-  });
-}

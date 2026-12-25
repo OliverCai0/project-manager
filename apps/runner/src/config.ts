@@ -41,6 +41,14 @@ export interface RunnerConfig {
   /** How often to check origin for runner changes while idle (PM-43). 0 disables self-update. */
   selfUpdateIntervalMs: number;
   version: string;
+  /** Answer chat threads with the local model (PM-42). Off disables the chat poll loop. */
+  chatEnabled: boolean;
+  /** Ollama base URL for chat drafting (PM-40). */
+  ollamaUrl: string;
+  /** Chat poll cadence while a thread is UI-active (PM-42). */
+  chatPollActiveMs: number;
+  /** Chat poll cadence otherwise. */
+  chatPollIdleMs: number;
 }
 
 const CONFIG_DIR = join(homedir(), ".config", "project-manager");
@@ -59,7 +67,8 @@ function readSecretFile(path: string): string {
  *   PM_RUNNER_NAME, PM_APP_KEYS (comma list), PM_REPOS ("PM=/path/to/repo,OTHER=/path"),
  *   PM_WORK_ROOT, PM_MAX_CONCURRENT, PM_POLL_INTERVAL_MS, PM_AGENT, PM_EXECUTOR, PM_AUTO_MERGE,
  *   PM_MAX_OPEN_PRS, PM_PREVIEW_SWEEP_INTERVAL_MS, PM_VERCEL_PROJECT, PM_VERCEL_TEAM,
- *   PM_SELF_UPDATE_INTERVAL_MS
+ *   PM_SELF_UPDATE_INTERVAL_MS,
+ *   PM_CHAT_ENABLED, PM_OLLAMA_URL, PM_CHAT_POLL_ACTIVE_MS, PM_CHAT_POLL_IDLE_MS
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   const tokenFile = env.PM_RUNNER_TOKEN_FILE ?? join(CONFIG_DIR, "runner.token");
@@ -102,6 +111,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     vercelTeam: env.PM_VERCEL_TEAM ?? "",
     selfUpdateIntervalMs: Math.max(0, Number(env.PM_SELF_UPDATE_INTERVAL_MS ?? 15 * 60_000) || 0),
     version: "0.1.0",
+    chatEnabled: env.PM_CHAT_ENABLED !== "false",
+    ollamaUrl: env.PM_OLLAMA_URL ?? "http://localhost:11434",
+    chatPollActiveMs: Math.max(250, Number(env.PM_CHAT_POLL_ACTIVE_MS ?? 1500) || 1500),
+    chatPollIdleMs: Math.max(1000, Number(env.PM_CHAT_POLL_IDLE_MS ?? 20_000) || 20_000),
   };
   return cfg;
 }

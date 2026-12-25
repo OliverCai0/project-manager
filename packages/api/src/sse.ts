@@ -9,6 +9,7 @@
  */
 import type { Db } from "@pm/db";
 import { ACTIVE_RUN_STATUSES } from "@pm/shared";
+import { getChatThread, listChatMessages } from "./services/chat";
 import { getRun, listRunEvents } from "./services/runs";
 
 export interface SseOptions {
@@ -89,6 +90,71 @@ export function streamRunEvents(
             lastStatus = run.status;
             send(message({ event: "run", data: run }));
           } else if (!events.length) {
+            send(encoder.encode(": ping\n\n")); // keepalive through proxies
+          }
+          if (Date.now() + pollMs > deadline) break; // Hobby-safe window: client reconnects
+          await sleep(pollMs, signal);
+        }
+      } catch {
+        // DB hiccup or client gone: just end the stream, the client reconnects.
+      } finally {
+        try {
+          controller.close();
+        } catch {
+          // already closed/errored
+        }
+      }
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+}
+
+/**
+ * SSE stream of one chat thread's messages (PM-42). Same Hobby-safe windowed-poll/reconnect
+ * design as `streamRunEvents`, but a thread never "finishes" — there is no terminal event; the
+ * client just keeps reconnecting with Last-Event-ID for as long as its panel is open.
+ */
+export function streamChatMessages(
+  db: Db,
+  threadId: string,
+  afterId: number,
+  options: SseOptions = {},
+  signal?: AbortSignal,
+): ReadableStream<Uint8Array> {
+  const { pollMs, windowMs } = { ...DEFAULTS, ...options };
+  let cancelled = false;
+
+  return new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (chunk: Uint8Array) => {
+        try {
+          controller.enqueue(chunk);
+          return true;
+        } catch {
+          cancelled = true;
+          return false;
+        }
+      };
+
+      const deadline = Date.now() + windowMs;
+      let cursor = afterId;
+      let lastStatus: string | undefined;
+
+      try {
+        send(encoder.encode("retry: 2000\n\n"));
+        while (!cancelled && !signal?.aborted) {
+          const thread = await getChatThread(db, threadId);
+          const messages = await listChatMessages(db, threadId, cursor);
+          for (const m of messages) {
+            cursor = m.id;
+            if (!send(message({ id: m.id, event: "chat_message", data: m }))) break;
+          }
+          if (thread.status !== lastStatus) {
+            lastStatus = thread.status;
+            send(message({ event: "thread", data: thread }));
+          } else if (!messages.length) {
             send(encoder.encode(": ping\n\n")); // keepalive through proxies
           }
           if (Date.now() + pollMs > deadline) break; // Hobby-safe window: client reconnects
