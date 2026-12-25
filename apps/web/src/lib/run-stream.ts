@@ -21,6 +21,8 @@ export interface RunDto {
   summary: string | null;
   error: string | null;
   runnerName: string | null;
+  profile: string | null;
+  model: string | null;
   issueRef: string;
   issueTitle: string;
   createdAt: string;
