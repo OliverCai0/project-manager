@@ -38,6 +38,8 @@ export interface RunnerConfig {
   vercelProject: string;
   /** Vercel team id/slug, if the project lives in a team scope. */
   vercelTeam: string;
+  /** How often to check origin for runner changes while idle (PM-43). 0 disables self-update. */
+  selfUpdateIntervalMs: number;
   version: string;
 }
 
@@ -56,7 +58,8 @@ function readSecretFile(path: string): string {
  *   PM_API_URL, PM_RUNNER_TOKEN or PM_RUNNER_TOKEN_FILE (default ~/.config/project-manager/runner.token),
  *   PM_RUNNER_NAME, PM_APP_KEYS (comma list), PM_REPOS ("PM=/path/to/repo,OTHER=/path"),
  *   PM_WORK_ROOT, PM_MAX_CONCURRENT, PM_POLL_INTERVAL_MS, PM_AGENT, PM_EXECUTOR, PM_AUTO_MERGE,
- *   PM_MAX_OPEN_PRS, PM_PREVIEW_SWEEP_INTERVAL_MS, PM_VERCEL_PROJECT, PM_VERCEL_TEAM
+ *   PM_MAX_OPEN_PRS, PM_PREVIEW_SWEEP_INTERVAL_MS, PM_VERCEL_PROJECT, PM_VERCEL_TEAM,
+ *   PM_SELF_UPDATE_INTERVAL_MS
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   const tokenFile = env.PM_RUNNER_TOKEN_FILE ?? join(CONFIG_DIR, "runner.token");
@@ -97,6 +100,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     previewSweepIntervalMs: Math.max(0, Number(env.PM_PREVIEW_SWEEP_INTERVAL_MS ?? 15 * 60_000) || 0),
     vercelProject: env.PM_VERCEL_PROJECT ?? "project-manager",
     vercelTeam: env.PM_VERCEL_TEAM ?? "",
+    selfUpdateIntervalMs: Math.max(0, Number(env.PM_SELF_UPDATE_INTERVAL_MS ?? 15 * 60_000) || 0),
     version: "0.1.0",
   };
   return cfg;
