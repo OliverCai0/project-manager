@@ -33,6 +33,17 @@ export function resolveVercelToken(env: NodeJS.ProcessEnv = process.env): string
   return "";
 }
 
+/**
+ * Refresh the Vercel CLI's stored token (PM-50): it's short-lived and only refreshed when the
+ * CLI itself runs, so a sweep running on its own interval eventually hits a 403 invalidToken on
+ * a token that went stale between runs. Any authenticated CLI command re-touches auth.json, so
+ * running a cheap one and re-reading the file picks up a fresh token without a full `vercel login`.
+ */
+export async function refreshVercelCliToken(env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  await run("vercel", ["whoami"], process.cwd()).catch(() => {});
+  return resolveVercelToken(env);
+}
+
 interface VercelListedDeployment {
   uid: string;
   url?: string;
@@ -50,20 +61,35 @@ export function vercelRestClient(opts: {
   team?: string;
   token?: string;
   baseUrl?: string;
+  /** Injectable for tests; defaults to refreshVercelCliToken (runs `vercel whoami`, re-reads auth.json). */
+  refreshToken?: () => Promise<string>;
 }): VercelClient {
-  const token = opts.token ?? resolveVercelToken();
+  let token = opts.token ?? resolveVercelToken();
+  const refreshToken = opts.refreshToken ?? refreshVercelCliToken;
   const baseUrl = (opts.baseUrl ?? "https://api.vercel.com").replace(/\/$/, "");
   const teamQs = opts.team ? `&teamId=${encodeURIComponent(opts.team)}` : "";
 
-  const call = async (method: "GET" | "DELETE", path: string): Promise<unknown> => {
+  const request = (method: "GET" | "DELETE", path: string): Promise<Response> => {
     if (!token) throw new Error("no Vercel token (VERCEL_TOKEN or the Vercel CLI's auth.json)");
-    const res = await fetch(`${baseUrl}${path}`, {
+    return fetch(`${baseUrl}${path}`, {
       method,
       headers: { authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(30_000),
     });
+  };
+
+  const call = async (method: "GET" | "DELETE", path: string): Promise<unknown> => {
+    let res = await request(method, path);
+    let body = res.ok ? "" : await res.text().catch(() => "");
+    // PM-50: the stored CLI token is short-lived and may have expired since this client was
+    // built. Refresh it once and retry before giving up — otherwise the sweep fails every run
+    // until someone happens to run the Vercel CLI by hand.
+    if (!res.ok && res.status === 403 && /invalid.?token/i.test(body)) {
+      token = await refreshToken();
+      res = await request(method, path);
+      body = res.ok ? "" : await res.text().catch(() => "");
+    }
     if (!res.ok) {
-      const body = await res.text().catch(() => "");
       throw new Error(`vercel ${method} ${path.split("?")[0]} → ${res.status}: ${body.slice(0, 300)}`);
     }
     return res.json();

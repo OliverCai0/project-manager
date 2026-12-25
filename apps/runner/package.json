@@ -12,7 +12,8 @@
   },
   "dependencies": {
     "@pm/sdk": "workspace:*",
-    "@pm/shared": "workspace:*"
+    "@pm/shared": "workspace:*",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@pm/api": "workspace:*",
