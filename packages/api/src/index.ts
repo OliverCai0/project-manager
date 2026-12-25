@@ -27,6 +27,19 @@ export {
   updateIssue,
 } from "./services/issues";
 export {
+  createAgentProfile,
+  createProfileRule,
+  deleteAgentProfile,
+  deleteProfileRule,
+  getAgentProfileByName,
+  listAgentProfiles,
+  listProfileRules,
+  type ProfileRuleDto,
+  resolveProfileForIssue,
+  updateAgentProfile,
+  updateProfileRule,
+} from "./services/profiles";
+export {
   getPauseState,
   getRun,
   listRunEvents,

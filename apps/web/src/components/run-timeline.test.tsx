@@ -13,6 +13,8 @@ const run = (over: Partial<RunDto> = {}): RunDto => ({
   summary: null,
   error: null,
   runnerName: "mac",
+  profile: "default",
+  model: "sonnet",
   issueRef: "PM-17",
   issueTitle: "Live run timeline",
   createdAt: "2026-12-14T00:00:00.000Z",
@@ -39,6 +41,7 @@ describe("RunTimeline", () => {
     expect(html.indexOf("cloning repo")).toBeLessThan(html.indexOf("running agent"));
     expect(html).toContain("running"); // status chip
     expect(html).toContain("connecting…"); // active run: the client will open the SSE stream
+    expect(html).toContain("sonnet"); // model used
   });
 
   it("shows no connection indicator or empty-state noise for a finished run", () => {
