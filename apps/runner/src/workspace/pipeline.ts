@@ -303,6 +303,8 @@ async function preserveAndFail(
   opts: {
     dir: string;
     remote: string;
+    /** Base branch; the secret scan covers `<remote>/<base>..HEAD`. */
+    base: string;
     error: string;
     usage?: RunUsage;
     branch?: string;
@@ -330,6 +332,24 @@ async function preserveAndFail(
         ],
         opts.dir,
       );
+    }
+    // Preserved branches never get a PR, so CI's secret scan never sees them: scan the commits
+    // locally first and fail closed (no gitleaks binary, or any finding → nothing is pushed).
+    const scan = await exec(
+      "gitleaks",
+      ["git", ".", "--redact", "--no-banner", `--log-opts=${opts.remote}/${opts.base}..HEAD`],
+      { cwd: opts.dir, signal: ctx.signal },
+    ).catch(() => null);
+    if (!scan || scan.code !== 0) {
+      const why = scan ? "gitleaks reported a potential secret" : "gitleaks is not available on this runner";
+      ctx.log.warn("not preserving failed work", { run: runRow.id, reason: why });
+      return {
+        status: "failed",
+        error: `${opts.error} (work not preserved: ${why})`,
+        usage: opts.usage,
+        branch: opts.branch,
+        prUrl: opts.prUrl,
+      };
     }
     await run("git", ["push", opts.remote, `HEAD:refs/heads/${failedBranch}`], opts.dir, ctx.signal);
     const body = [
@@ -479,10 +499,20 @@ export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<
         const error = `commit rejected by the pre-commit hook: ${message}`;
         // A secret must never reach the (public) remote, even on a "preserved" branch: gitleaks
         // rejections are never pushed — the work is lost with the worktree, same as a clean fail.
-        if (/gitleaks/i.test(message)) return { status: "failed", error, usage, branch };
+        // Match gitleaks' explicit block message only: the hook also prints "gitleaks not
+        // installed" as a warning when the binary is absent, which is not a secret finding.
+        if (/potential secret detected/i.test(message)) return { status: "failed", error, usage, branch };
         // Awaited (not just returned): `finally` below must not delete the worktree before the
         // push to failed/<ref>-<run> inside preserveAndFail has actually happened.
-        return await preserveAndFail(ctx, { dir, remote, error, usage, branch, commitTitle: title });
+        return await preserveAndFail(ctx, {
+          base,
+          dir,
+          remote,
+          error,
+          usage,
+          branch,
+          commitTitle: title,
+        });
       }
     }
     const files: ChangedFile[] = parseNameStatus(
@@ -496,6 +526,7 @@ export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<
     if (violations.length) {
       ctx.emit({ type: "validation", message: "protected paths modified", data: { violations } });
       return await preserveAndFail(ctx, {
+        base,
         dir,
         remote,
         usage,
@@ -526,6 +557,7 @@ export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<
       });
       if (r.code !== 0) {
         return await preserveAndFail(ctx, {
+          base,
           dir,
           remote,
           usage,
@@ -601,6 +633,7 @@ export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<
         // is already pushed (it has an open PR), but it's also preserved under failed/<ref>-<run>
         // (PM-49) for a single, predictable place to find unfinished work.
         return await preserveAndFail(ctx, {
+          base,
           dir,
           remote,
           usage,

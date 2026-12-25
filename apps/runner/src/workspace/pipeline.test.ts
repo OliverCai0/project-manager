@@ -447,6 +447,32 @@ describe("preserving failed work (PM-49)", () => {
     expect(await run("git", ["worktree", "list"], clone)).not.toContain("t1-7");
   });
 
+  it("fails closed: without a gitleaks binary the work is NOT preserved (it could contain a secret)", async () => {
+    const savedPath = process.env.PATH ?? "";
+    // Drop every PATH entry that provides gitleaks; git/node stay available.
+    process.env.PATH = savedPath
+      .split(":")
+      .filter((d) => d && !existsSync(join(d, "gitleaks")))
+      .join(":");
+    try {
+      const c = ctx([], "3434343434343434");
+      const result = await runPipeline(c, deps({ validate: [ok, bad] }));
+      expect(result.status).toBe("failed");
+      expect(result.error).toContain("work not preserved: gitleaks is not available");
+      expect(result.preservedBranch).toBeUndefined();
+      const pushed = await exec(
+        "git",
+        ["rev-parse", "--verify", failedBranchName("T1-7", "3434343434343434")],
+        {
+          cwd: origin,
+        },
+      );
+      expect(pushed.code).not.toBe(0);
+    } finally {
+      process.env.PATH = savedPath;
+    }
+  });
+
   it("a validation failure (after a clean commit) preserves the work on failed/<ref>-<run>", async () => {
     const c = ctx([], "1212121212121212");
     const d = deps({ validate: [ok, bad] });
