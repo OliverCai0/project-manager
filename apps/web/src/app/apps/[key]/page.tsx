@@ -43,6 +43,12 @@ export default async function AppPage({
         </span>
         <div className="ml-auto flex gap-2">
           <Link
+            href={`/apps/${app.key}/chat`}
+            className="rounded-md border border-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-900"
+          >
+            Chat
+          </Link>
+          <Link
             href={`/apps/${app.key}/docs`}
             className="rounded-md border border-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-900"
           >

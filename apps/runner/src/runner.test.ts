@@ -30,7 +30,12 @@ const config = (over: Partial<RunnerConfig> = {}): RunnerConfig => ({
   previewSweepIntervalMs: 0,
   vercelProject: "",
   vercelTeam: "",
+  selfUpdateIntervalMs: 0,
   version: "0",
+  chatEnabled: false,
+  ollamaUrl: "",
+  chatPollActiveMs: 1500,
+  chatPollIdleMs: 20_000,
   ...over,
 });
 
@@ -335,6 +340,58 @@ describe("runner loop (fake API)", () => {
     vi.useRealTimers();
     expect(stats.finished).toEqual({ cancelled: 1 });
     expect(stats.consecutiveInfraCancels).toBe(0);
+  });
+
+  it("only self-updates when no run is in flight, and checks again once idle (PM-43)", async () => {
+    let claimed = false;
+    const api = fakeApi({
+      claimRun: vi.fn(async () => {
+        if (claimed) return { run: null, issue: null, paused: false };
+        claimed = true;
+        return { run: fakeRun("r1"), issue: fakeIssue("T-1"), paused: false };
+      }) as never,
+    });
+    let running = false;
+    const executor: Executor = () =>
+      new Promise((resolve) => {
+        running = true;
+        setTimeout(() => {
+          running = false;
+          resolve({ status: "succeeded" });
+        }, 30);
+      });
+    const checksWhileRunning: boolean[] = [];
+    const stats = await runRunner({
+      config: config({ pollIntervalMs: 5 }),
+      api,
+      executor,
+      log: quiet,
+      signal: new AbortController().signal,
+      maxIterations: 15,
+      selfUpdate: async () => {
+        checksWhileRunning.push(running);
+        return false;
+      },
+    });
+    expect(checksWhileRunning.length).toBeGreaterThanOrEqual(2); // before claiming, and again once idle
+    expect(checksWhileRunning.every((wasRunning) => wasRunning === false)).toBe(true);
+    expect(stats.claimed).toBe(1);
+  });
+
+  it("stops the loop and reports restartForUpdate when a self-update is applied (PM-43)", async () => {
+    const api = fakeApi();
+    const stats = await runRunner({
+      config: config(),
+      api,
+      executor: vi.fn() as unknown as Executor,
+      log: quiet,
+      signal: new AbortController().signal,
+      maxIterations: 10,
+      selfUpdate: async () => true,
+    });
+    expect(stats.restartForUpdate).toBe(true);
+    expect(stats.iterations).toBe(1); // stopped before ever heartbeating/claiming on the old code
+    expect(api.runnerHeartbeat).not.toHaveBeenCalled();
   });
 
   it("shutdown cancels in-flight runs and stops", async () => {

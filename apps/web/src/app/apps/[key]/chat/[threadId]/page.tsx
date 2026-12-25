@@ -1,0 +1,74 @@
+import { ApiError, getAppByKey, getChatThread, listChatMessages, listRunners } from "@pm/api";
+import { getDb } from "@pm/db";
+import Link from "next/link";
+import { notFound, redirect } from "next/navigation";
+import { createIssueFromDraftAction, postMessageAction } from "@/app/actions/chat";
+import { getOwnerLogin } from "@/auth";
+import { ChatPanel } from "@/components/chat-panel";
+import type { ChatMessageDto, ChatThreadDto } from "@/lib/chat-stream";
+
+export const dynamic = "force-dynamic";
+
+export default async function ChatThreadPage({
+  params,
+}: {
+  params: Promise<{ key: string; threadId: string }>;
+}) {
+  if (!(await getOwnerLogin())) redirect("/signin");
+  const { key, threadId } = await params;
+  const db = getDb();
+  const app = await getAppByKey(db, key).catch((err) => {
+    if (err instanceof ApiError && err.status === 404) notFound();
+    throw err;
+  });
+  const thread = await getChatThread(db, threadId).catch((err) => {
+    if (err instanceof ApiError && (err.status === 404 || err.status === 400)) notFound();
+    throw err;
+  });
+  if (thread.appKey !== app.key) notFound();
+
+  const [messages, runners] = await Promise.all([listChatMessages(db, thread.id), listRunners(db)]);
+  const anyRunnerOnline = runners.some((r) => r.online);
+
+  const initialThread: ChatThreadDto = {
+    id: thread.id,
+    appKey: thread.appKey,
+    title: thread.title,
+    status: thread.status,
+    createdBy: thread.createdBy,
+    createdAt: thread.createdAt.toISOString(),
+    updatedAt: thread.updatedAt.toISOString(),
+  };
+  const initialMessages: ChatMessageDto[] = messages.map((m) => ({
+    id: m.id,
+    threadId: m.threadId,
+    role: m.role,
+    content: m.content,
+    draft: m.draft,
+    draftStatus: m.draftStatus,
+    draftIssueRef: m.draftIssueRef,
+    createdBy: m.createdBy,
+    createdAt: m.createdAt.toISOString(),
+  }));
+
+  return (
+    <main className="mx-auto max-w-3xl px-6 py-10">
+      <div className="mb-2">
+        <Link href={`/apps/${app.key}/chat`} className="text-sm text-neutral-400 hover:text-neutral-100">
+          ← Chat
+        </Link>
+      </div>
+      <h1 className="mb-4 text-xl font-semibold text-neutral-100" data-testid="thread-title">
+        {thread.title ?? "Untitled thread"}
+      </h1>
+      <ChatPanel
+        appKey={app.key}
+        initialThread={initialThread}
+        initialMessages={initialMessages}
+        anyRunnerOnline={anyRunnerOnline}
+        postMessage={postMessageAction}
+        createIssueFromDraft={createIssueFromDraftAction}
+      />
+    </main>
+  );
+}

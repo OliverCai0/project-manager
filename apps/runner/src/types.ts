@@ -14,6 +14,9 @@ export type RunnerApi = Pick<
   | "listComments"
   | "listDocuments"
   | "getDocument"
+  | "listIssues"
+  | "claimChatThread"
+  | "postChatMessage"
 >;
 
 export interface Logger {

@@ -28,6 +28,12 @@ export interface RunnerOptions {
   openPrCheck?: () => Promise<string | null>;
   /** Backoff range for consecutive infra cancellations (PM-46). Default 2min → 30min. */
   infraBackoffMs?: { base: number; max: number };
+  /**
+   * Checks for (and applies) a runner self-update (PM-43). Only ever called while no run is in
+   * flight. Returns true when an update was applied — the loop stops immediately so the caller
+   * can exit and let launchd restart the daemon on the new code.
+   */
+  selfUpdate?: () => Promise<boolean>;
 }
 
 export interface RunnerStats {
@@ -37,6 +43,8 @@ export interface RunnerStats {
   consecutiveFailures: number;
   /** Consecutive runs cancelled for an infra reason (stall, transport/auth error) (PM-46). */
   consecutiveInfraCancels: number;
+  /** Set when the loop stopped because a self-update was applied (PM-43); the caller should exit. */
+  restartForUpdate?: boolean;
 }
 
 export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
@@ -64,6 +72,23 @@ export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
 
   while (!signal.aborted && (opts.maxIterations === undefined || stats.iterations < opts.maxIterations)) {
     stats.iterations++;
+
+    // Self-update (PM-43): only ever while truly idle (no run in flight at all, not just below
+    // maxConcurrent) — a checkout swapped out from under a running worktree would corrupt it.
+    if (opts.selfUpdate && inFlight.size === 0) {
+      let updated = false;
+      try {
+        updated = await opts.selfUpdate();
+      } catch (err) {
+        log.warn("self-update check threw", { error: err instanceof Error ? err.message : String(err) });
+      }
+      if (updated) {
+        stats.restartForUpdate = true;
+        log.info("self-update applied; stopping so the process can restart");
+        break;
+      }
+    }
+
     try {
       const hb = await api.runnerHeartbeat({
         name: config.name,

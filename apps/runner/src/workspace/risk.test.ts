@@ -73,6 +73,7 @@ describe("classifyRisk (PM-25)", () => {
       "apps/runner/src/executors/claude.ts",
       "apps/runner/src/resources.ts",
       "apps/runner/src/config.ts",
+      "apps/runner/src/self-update.ts",
       "packages/api/src/services/runs.ts",
     ]) {
       const r = low([path]);
