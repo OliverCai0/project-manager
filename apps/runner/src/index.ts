@@ -3,8 +3,10 @@
  *   pnpm --filter @pm/runner start          (see apps/runner/README.md for config + launchd)
  */
 import { PmClient } from "@pm/sdk";
+import { runChatPollLoop } from "./chat-poll";
 import { loadConfig, validateConfig } from "./config";
 import { noopExecutor } from "./executors/noop";
+import { DEFAULT_LOCAL_MODEL_CONFIG } from "./llm/local";
 import { countOpenAgentPrs, ghCliGitHubClient, vercelRestClient } from "./preview-clients";
 import { openAgentPrGate, runPreviewSweepLoop, sweepPreviews } from "./preview-sweep";
 import { runRunner } from "./runner";
@@ -86,6 +88,23 @@ async function main() {
     config.maxOpenPrs > 0
       ? openAgentPrGate({ max: config.maxOpenPrs, count: countOpenAgentPrs(github), log })
       : undefined;
+
+  // Chat (PM-42): an isolated loop, separate from the coding-run claim loop above, so a slow
+  // local-model call never delays heartbeats or claims. memoryGuardProblem (PM-40) keeps it off
+  // the local model whenever a coding run is active or memory is tight.
+  if (config.chatEnabled) {
+    log.info("chat poll enabled", { appKeys: config.appKeys, ollamaUrl: config.ollamaUrl });
+    void runChatPollLoop({
+      api,
+      runnerName: config.name,
+      appKeys: config.appKeys,
+      modelConfig: { ...DEFAULT_LOCAL_MODEL_CONFIG, baseUrl: config.ollamaUrl },
+      log,
+      signal: controller.signal,
+      activeIntervalMs: config.chatPollActiveMs,
+      idleIntervalMs: config.chatPollIdleMs,
+    });
+  }
 
   // Pick up merged runner changes between runs (PM-43): while idle, at most every
   // PM_SELF_UPDATE_INTERVAL_MS, fetch origin and update this checkout in place if it's safe.

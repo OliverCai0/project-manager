@@ -5,6 +5,18 @@ export { hasScope, type Principal } from "./principal";
 export { listIssueActivity } from "./services/activity";
 export { getAppByKey, listApps } from "./services/apps";
 export {
+  type ChatMessageDto,
+  type ChatThreadDto,
+  claimChatThread,
+  createChatThread,
+  createIssueFromDraft,
+  getChatThread,
+  listChatMessages,
+  listChatThreads,
+  postChatMessage,
+  setChatThreadActive,
+} from "./services/chat";
+export {
   createDocument,
   type DocumentDto,
   getDocument,

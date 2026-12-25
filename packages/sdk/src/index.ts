@@ -1,7 +1,11 @@
 import type {
+  ChatMessageRole,
+  ChatThreadStatus,
   CreateAppInput,
   CreateCommentInput,
   CreateIssueInput,
+  DraftStatus,
+  IssueDraft,
   IssueState,
   ResolvedAgentProfile,
   RiskLevel,
@@ -10,7 +14,7 @@ import type {
   UpdateIssueInput,
 } from "@pm/shared";
 
-export type { ResolvedAgentProfile } from "@pm/shared";
+export type { IssueDraft, ResolvedAgentProfile } from "@pm/shared";
 
 /** Wire types (dates are ISO strings over JSON). */
 export interface App {
@@ -68,6 +72,31 @@ export interface Document {
   updatedBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ChatThread {
+  id: string;
+  appId: string;
+  appKey: string;
+  title: string | null;
+  status: ChatThreadStatus;
+  uiActiveAt: string | null;
+  answeringUntil: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatMessage {
+  id: number;
+  threadId: string;
+  role: ChatMessageRole;
+  content: string;
+  draft: IssueDraft | null;
+  draftStatus: DraftStatus | null;
+  draftIssueRef: string | null;
+  createdBy: string;
+  createdAt: string;
 }
 
 export interface ActivityEntry {
@@ -319,6 +348,49 @@ export class PmClient {
   }
   getDocument(appKey: string, slug: string) {
     return this.req<Document>("GET", `/apps/${encodeURIComponent(appKey)}/docs/${encodeURIComponent(slug)}`);
+  }
+
+  // chat (PM-42)
+  async listChatThreads(appKey: string) {
+    return (
+      await this.req<{ threads: ChatThread[] }>("GET", `/apps/${encodeURIComponent(appKey)}/chat/threads`)
+    ).threads;
+  }
+  createChatThread(appKey: string, input: { title?: string } = {}) {
+    return this.req<ChatThread>("POST", `/apps/${encodeURIComponent(appKey)}/chat/threads`, input);
+  }
+  getChatThread(threadId: string) {
+    return this.req<ChatThread>("GET", `/chat/threads/${encodeURIComponent(threadId)}`);
+  }
+  setChatThreadActive(threadId: string, active: boolean) {
+    return this.req<ChatThread>("PATCH", `/chat/threads/${encodeURIComponent(threadId)}/active`, { active });
+  }
+  async listChatMessages(threadId: string, after = 0) {
+    const qs = after ? `?after=${after}` : "";
+    return (
+      await this.req<{ messages: ChatMessage[] }>(
+        "GET",
+        `/chat/threads/${encodeURIComponent(threadId)}/messages${qs}`,
+      )
+    ).messages;
+  }
+  postChatMessage(threadId: string, input: { role: ChatMessageRole; content: string; draft?: IssueDraft }) {
+    return this.req<ChatMessage>("POST", `/chat/threads/${encodeURIComponent(threadId)}/messages`, input);
+  }
+  createIssueFromDraft(threadId: string, messageId: number) {
+    return this.req<{ issue: Issue; dependenciesAdded: string[]; dependenciesUnresolved: string[] }>(
+      "POST",
+      `/chat/threads/${encodeURIComponent(threadId)}/messages/${messageId}/create-issue`,
+      {},
+    );
+  }
+  /** Runner-side: claim the oldest thread awaiting a reply across these apps (PM-42). */
+  claimChatThread(input: { runnerName: string; appKeys: string[] }) {
+    return this.req<{ thread: ChatThread | null; messages: ChatMessage[]; chatActive: boolean }>(
+      "POST",
+      "/chat/threads/claim",
+      input,
+    );
   }
 
   // activity

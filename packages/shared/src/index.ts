@@ -209,7 +209,9 @@ export const MAX_RUN_ATTEMPTS = 3;
 /** Lease length granted on claim and on each heartbeat. */
 export const RUN_LEASE_SECONDS = 300;
 
-const RunnerName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, "lowercase letters, digits and dashes");
+export const RunnerName = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{0,62}$/, "lowercase letters, digits and dashes");
 
 export const RunnerHeartbeatInput = z.object({
   name: RunnerName,
@@ -484,3 +486,76 @@ export function resolveAgentProfile(
   const fallback = asResolved(BUILTIN_DEFAULT_PROFILE);
   return override ? { ...fallback, model: override } : fallback;
 }
+
+// ---------- Chat (PM-42): threads, messages, issue drafts ----------
+
+export const CHAT_MESSAGE_ROLES = ["user", "assistant"] as const;
+export const ChatMessageRole = z.enum(CHAT_MESSAGE_ROLES);
+export type ChatMessageRole = z.infer<typeof ChatMessageRole>;
+
+/** A thread is `awaiting_reply` from the moment the owner posts until the assistant answers. */
+export const CHAT_THREAD_STATUSES = ["idle", "awaiting_reply"] as const;
+export const ChatThreadStatus = z.enum(CHAT_THREAD_STATUSES);
+export type ChatThreadStatus = z.infer<typeof ChatThreadStatus>;
+
+/** Lifecycle of a draft attached to an assistant message. */
+export const DRAFT_STATUSES = ["proposed", "created", "dismissed"] as const;
+export const DraftStatus = z.enum(DRAFT_STATUSES);
+export type DraftStatus = z.infer<typeof DraftStatus>;
+
+/**
+ * A structured issue draft the chat assistant proposes (PM-40/PM-42). Richer than
+ * `CreateIssueInput` (array criteria, free-text dependency references read better in a chat UI)
+ * — `toCreateIssueInput` flattens it to what the API accepts; dependencies are resolved against
+ * existing issues and applied separately via `add_dependency` once the issue exists.
+ */
+export const IssueDraftSchema = z.object({
+  title: z.string().min(1).max(300),
+  description: z.string().min(1).max(100_000),
+  acceptanceCriteria: z.array(z.string().min(1).max(2000)).min(1).max(20),
+  priority: Priority,
+  riskLevel: RiskLevel,
+  labels: z.array(z.string().min(1).max(50)).max(20).default([]),
+  /** Free-text references to issues this would depend on, e.g. "PM-33" or a title fragment. */
+  dependencies: z.array(z.string().min(1).max(200)).max(20).default([]),
+});
+export type IssueDraft = z.infer<typeof IssueDraftSchema>;
+
+export function toCreateIssueInput(draft: IssueDraft): CreateIssueInput {
+  return CreateIssueInput.parse({
+    title: draft.title,
+    description: draft.description,
+    acceptanceCriteria: draft.acceptanceCriteria.map((c) => `- ${c}`).join("\n"),
+    priority: draft.priority,
+    riskLevel: draft.riskLevel,
+    labels: draft.labels,
+  });
+}
+
+export const CreateChatThreadInput = z.object({ title: z.string().max(300).optional() });
+export type CreateChatThreadInput = z.infer<typeof CreateChatThreadInput>;
+
+export const CreateChatMessageInput = z.object({
+  role: ChatMessageRole,
+  content: z.string().min(1).max(50_000),
+  /** Only valid on an assistant message proposing a structured issue draft. */
+  draft: IssueDraftSchema.optional(),
+});
+export type CreateChatMessageInput = z.infer<typeof CreateChatMessageInput>;
+
+/** The UI calls this while its chat panel is open/closed (PM-42). */
+export const SetChatThreadActiveInput = z.object({ active: z.boolean() });
+export type SetChatThreadActiveInput = z.infer<typeof SetChatThreadActiveInput>;
+
+/**
+ * Window a thread counts as "active" for the runner's poll cadence (PM-42): ~1-2s while any
+ * thread is active, the normal 15-30s cadence otherwise. The UI re-marks a thread active more
+ * often than this so it stays "active" as long as the panel is open.
+ */
+export const CHAT_ACTIVE_WINDOW_MS = 10_000;
+
+export const ClaimChatThreadInput = z.object({
+  runnerName: RunnerName,
+  appKeys: z.array(AppKey).min(1).max(50),
+});
+export type ClaimChatThreadInput = z.infer<typeof ClaimChatThreadInput>;

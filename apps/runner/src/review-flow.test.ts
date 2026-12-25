@@ -77,6 +77,10 @@ describe("review flow against the real API (in-process)", () => {
       vercelTeam: "",
       selfUpdateIntervalMs: 0,
       version: "0",
+      chatEnabled: false,
+      ollamaUrl: "",
+      chatPollActiveMs: 1500,
+      chatPollIdleMs: 20_000,
     };
 
     const merged: string[] = [];

@@ -32,6 +32,10 @@ const config = (over: Partial<RunnerConfig> = {}): RunnerConfig => ({
   vercelTeam: "",
   selfUpdateIntervalMs: 0,
   version: "0",
+  chatEnabled: false,
+  ollamaUrl: "",
+  chatPollActiveMs: 1500,
+  chatPollIdleMs: 20_000,
   ...over,
 });
 
