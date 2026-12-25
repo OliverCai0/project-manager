@@ -97,7 +97,10 @@ describe("checkForUpdate", () => {
     expect(result.problem).toContain("pnpm install failed");
     expect(result.problem).toContain("sha2".slice(0, 8));
     expect(checkouts).toEqual(["sha2", "sha1"]); // tried the new commit, then reverted
-    expect(calls).toEqual(["install"]); // never ran tests on a broken install
+    // never ran tests on a broken install; the second install restores the old commit's deps
+    expect(calls).toEqual(["install", "install"]);
+    // the fake install keeps failing, so the restore failure is surfaced loudly
+    expect(result.problem).toContain("restoring dependencies for sha1 also failed");
     expect(warnings.some((w) => w.includes("pnpm install failed"))).toBe(true);
   });
 
@@ -114,7 +117,9 @@ describe("checkForUpdate", () => {
     expect(result.updated).toBe(false);
     expect(result.problem).toContain("runner tests failed");
     expect(checkouts).toEqual(["sha2", "sha1"]);
-    expect(calls).toEqual(["install", "test"]);
+    // after reverting the code, dependencies are re-installed for the old commit
+    expect(calls).toEqual(["install", "test", "install"]);
+    expect(result.problem).not.toContain("WARNING");
     expect(warnings.some((w) => w.includes("runner tests failed"))).toBe(true);
   });
 

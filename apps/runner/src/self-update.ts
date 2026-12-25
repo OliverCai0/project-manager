@@ -86,18 +86,29 @@ export async function checkForUpdate(opts: {
     log.info("self-update: relevant changes found; updating", { from, to, paths });
     await git.checkout(to);
 
+    // Rolling back must restore the old commit's dependencies too: after a (partial) install at
+    // `to`, node_modules matches the new lockfile, and the next restart (crash, reboot) would run
+    // the old code against it.
+    const rollback = async (): Promise<string> => {
+      await git.checkout(from);
+      const restored = await commands.install().catch(() => ({ ok: false, tail: "install threw" }));
+      return restored.ok
+        ? ""
+        : ` — WARNING: restoring dependencies for ${from.slice(0, 8)} also failed; a restart may not come up cleanly: ${restored.tail.slice(-300)}`;
+    };
+
     const install = await commands.install();
     if (!install.ok) {
-      await git.checkout(from);
-      const problem = `self-update: pnpm install failed at ${to.slice(0, 8)}, staying on ${from.slice(0, 8)}: ${install.tail.slice(-800)}`;
+      const restoreNote = await rollback();
+      const problem = `self-update: pnpm install failed at ${to.slice(0, 8)}, staying on ${from.slice(0, 8)}: ${install.tail.slice(-800)}${restoreNote}`;
       log.warn(problem);
       return { updated: false, problem, fromSha: from, toSha: to };
     }
 
     const test = await commands.test();
     if (!test.ok) {
-      await git.checkout(from);
-      const problem = `self-update: runner tests failed at ${to.slice(0, 8)}, staying on ${from.slice(0, 8)}: ${test.tail.slice(-800)}`;
+      const restoreNote = await rollback();
+      const problem = `self-update: runner tests failed at ${to.slice(0, 8)}, staying on ${from.slice(0, 8)}: ${test.tail.slice(-800)}${restoreNote}`;
       log.warn(problem);
       return { updated: false, problem, fromSha: from, toSha: to };
     }
