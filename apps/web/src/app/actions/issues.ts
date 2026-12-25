@@ -5,7 +5,7 @@
  * so every action re-checks the owner session. They call the same services as the API,
  * so validation and activity logging (actor = user:<login>) are identical.
  */
-import { ApiError, addComment, createIssue, updateIssue } from "@pm/api";
+import { ApiError, addComment, createIssue, resolveIssue, updateIssue } from "@pm/api";
 import { getDb } from "@pm/db";
 import { CreateCommentInput, CreateIssueInput, IssueState, UpdateIssueInput } from "@pm/shared";
 import { revalidatePath } from "next/cache";
@@ -79,4 +79,26 @@ export async function addCommentAction(ref: string, _prev: FormState, fd: FormDa
   }
   revalidatePath(`/issues/${ref}`);
   return {};
+}
+
+/**
+ * Owner-only: give an issue fresh runner attempts. Server actions are public endpoints, so the
+ * owner session is re-checked here; agents can't call this (their tokens can't reset attempts
+ * through the API either — PM-46). A blocked issue is also moved back to `todo` and unassigned
+ * so the runner can claim it again. Recorded in the activity log as user:<login>.
+ */
+export async function resetAttemptsAction(ref: string, _fd: FormData): Promise<void> {
+  const actor = await requireActor();
+  const db = getDb();
+  const issue = await resolveIssue(db, ref);
+  const unblock = issue.state === "blocked";
+  await updateIssue(db, actor, ref, {
+    attemptCount: 0,
+    ...(unblock ? { state: "todo" as const, assignee: null } : {}),
+  });
+  await addComment(db, actor, ref, {
+    body: `Owner reset runner attempts (${issue.attemptCount} → 0)${unblock ? " and moved the issue from blocked back to todo" : ""}.`,
+  });
+  revalidatePath(`/issues/${ref}`);
+  revalidatePath("/");
 }
