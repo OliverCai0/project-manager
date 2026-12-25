@@ -210,7 +210,97 @@ describe("run lifecycle", () => {
     expect((await call("GET", `/issues/${i.ref}`)).body).toMatchObject({
       state: "todo",
       attemptCount: 0,
+      infraCancelCount: 0,
       assignee: null,
+    });
+  });
+
+  describe("infra cancellation cap (PM-47)", () => {
+    it("blocks after 5 consecutive infra cancellations and comments with the recent errors", async () => {
+      const key = await newApp();
+      const i = await issue(key, { title: "always crashes the same way" });
+      for (let n = 1; n <= 5; n++) {
+        const { run } = (await claim(key)).body;
+        await call("POST", `/runs/${run.id}/finish`, {
+          status: "cancelled",
+          error: `agent error: connection reset (try ${n})`,
+        });
+      }
+      expect((await call("GET", `/issues/${i.ref}`)).body).toMatchObject({
+        state: "blocked",
+        attemptCount: 0, // infra cancellations never burn an attempt
+        infraCancelCount: 5,
+        assignee: null,
+      });
+      expect((await claim(key)).body.run).toBeNull(); // blocked issues aren't claimable
+      const { comments } = (await call("GET", `/issues/${i.ref}/comments`)).body;
+      const last = comments[comments.length - 1];
+      expect(last.body).toContain("5 consecutive infrastructure-classified cancellations");
+      for (let n = 1; n <= 5; n++) expect(last.body).toContain(`try ${n}`);
+    });
+
+    it("a non-infra cancellation (e.g. owner pause) does not count toward the infra cap", async () => {
+      const key = await newApp();
+      const i = await issue(key, { title: "flaky runner, not the issue's fault" });
+      for (let n = 1; n <= 5; n++) {
+        const { run } = (await claim(key)).body;
+        await call("POST", `/runs/${run.id}/finish`, { status: "cancelled", error: "runner shutting down" });
+      }
+      expect((await call("GET", `/issues/${i.ref}`)).body).toMatchObject({
+        state: "todo",
+        infraCancelCount: 0,
+      });
+    });
+
+    it("a success resets the consecutive infra-cancel streak", async () => {
+      const key = await newApp();
+      const i = await issue(key, { title: "recovers" });
+      for (let n = 1; n <= 4; n++) {
+        const { run } = (await claim(key)).body;
+        await call("POST", `/runs/${run.id}/finish`, {
+          status: "cancelled",
+          error: `agent error: socket hang up (try ${n})`,
+        });
+      }
+      expect((await call("GET", `/issues/${i.ref}`)).body.infraCancelCount).toBe(4);
+
+      const { run } = (await claim(key)).body;
+      await call("POST", `/runs/${run.id}/finish`, { status: "succeeded", summary: "fixed itself" });
+      expect((await call("GET", `/issues/${i.ref}`)).body.infraCancelCount).toBe(0);
+      // the agent would normally move the issue itself; put it back up for grabs
+      await call("PATCH", `/issues/${i.ref}`, { state: "todo", assignee: null }, "owner");
+
+      // and the streak must restart from zero, not resume
+      for (let n = 1; n <= 4; n++) {
+        const { run: r } = (await claim(key)).body;
+        await call("POST", `/runs/${r.id}/finish`, {
+          status: "cancelled",
+          error: `agent error: socket hang up (try ${n})`,
+        });
+      }
+      expect((await call("GET", `/issues/${i.ref}`)).body).toMatchObject({
+        state: "todo",
+        infraCancelCount: 4,
+      });
+    });
+
+    it("a genuine failure resets the consecutive infra-cancel streak", async () => {
+      const key = await newApp();
+      const i = await issue(key, { title: "sometimes a real bug" });
+      for (let n = 1; n <= 4; n++) {
+        const { run } = (await claim(key)).body;
+        await call("POST", `/runs/${run.id}/finish`, {
+          status: "cancelled",
+          error: `agent error: ECONNRESET (try ${n})`,
+        });
+      }
+      expect((await call("GET", `/issues/${i.ref}`)).body.infraCancelCount).toBe(4);
+
+      const { run } = (await claim(key)).body;
+      await call("POST", `/runs/${run.id}/finish`, { status: "failed", error: "reviewer requested changes" });
+      const after = (await call("GET", `/issues/${i.ref}`)).body;
+      expect(after.infraCancelCount).toBe(0);
+      expect(after.attemptCount).toBe(1); // the genuine failure itself still burns an attempt
     });
   });
 

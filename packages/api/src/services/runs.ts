@@ -9,11 +9,12 @@
  *   (or `blocked` after MAX_RUN_ATTEMPTS) so work is never silently stuck.
  * - A global pause setting makes claims return nothing; heartbeats report it so runners stop.
  */
-import { apps, type Db, issues, type Run, runEvents, runners, runs, settings } from "@pm/db";
+import { apps, comments, type Db, issues, type Run, runEvents, runners, runs, settings } from "@pm/db";
 import {
   type AppendRunEventsInput,
   type ClaimRunInput,
   type FinishRunInput,
+  isInfraError,
   MAX_RUN_ATTEMPTS,
   type ResolvedAgentProfile,
   RUN_LEASE_SECONDS,
@@ -31,6 +32,8 @@ import { resolveProfileForIssue } from "./profiles";
 
 const PAUSE_KEY = "runners.paused";
 const leaseUntil = () => new Date(Date.now() + RUN_LEASE_SECONDS * 1000);
+/** After this many *consecutive* infra-classified cancellations an issue is blocked (PM-47). */
+const MAX_INFRA_CANCELS = Math.max(1, Number(process.env.PM_MAX_INFRA_CANCELS) || 5);
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
@@ -149,25 +152,63 @@ export async function expireStaleRuns(db: Db): Promise<string[]> {
   });
 }
 
-/** Return an issue to the queue after a failed/expired run (or block it after too many attempts). */
-async function requeueIssue(tx: Tx, run: Run, type: string, reason: string, countAttempt = true) {
+/**
+ * Return an issue to the queue after a failed/expired/cancelled run (or block it after too many
+ * attempts). `infra` marks a cancellation classified as an infrastructure problem (PM-47): these
+ * never burn an attempt, so without a separate cap an issue that always produces an infra-looking
+ * error would retry forever. The streak resets on any non-infra outcome (success, genuine
+ * failure, or a non-infra cancellation).
+ */
+async function requeueIssue(
+  tx: Tx,
+  run: Run,
+  type: string,
+  reason: string,
+  countAttempt = true,
+  infra = false,
+) {
   const [issue] = await tx.select().from(issues).where(eq(issues.id, run.issueId)).limit(1);
   if (!issue) return;
   // Only touch the issue if it is still owned by this run's agent and in progress.
   if (issue.state !== "in_progress" || issue.assignee !== run.agent) return;
   const attempts = issue.attemptCount + (countAttempt ? 1 : 0);
-  const blocked = attempts >= MAX_RUN_ATTEMPTS;
+  const infraCancels = infra ? issue.infraCancelCount + 1 : 0;
+  const blockedByAttempts = attempts >= MAX_RUN_ATTEMPTS;
+  const blockedByInfra = infraCancels >= MAX_INFRA_CANCELS;
+  const blocked = blockedByAttempts || blockedByInfra;
   await tx
     .update(issues)
-    .set({ attemptCount: attempts, state: blocked ? "blocked" : "todo", assignee: null })
+    .set({
+      attemptCount: attempts,
+      infraCancelCount: infraCancels,
+      state: blocked ? "blocked" : "todo",
+      assignee: null,
+    })
     .where(eq(issues.id, issue.id));
   await recordActivity(tx, {
     actor: run.agent,
     type,
     appId: issue.appId,
     issueId: issue.id,
-    data: { runId: run.id, reason, attempts, nextState: blocked ? "blocked" : "todo" },
+    data: { runId: run.id, reason, attempts, infraCancels, nextState: blocked ? "blocked" : "todo" },
   });
+  if (blockedByInfra) {
+    const recent = await tx
+      .select({ error: runs.error, createdAt: runs.createdAt })
+      .from(runs)
+      .where(and(eq(runs.issueId, issue.id), eq(runs.status, "cancelled")))
+      .orderBy(desc(runs.createdAt))
+      .limit(infraCancels);
+    const list = recent
+      .reverse()
+      .map((r, i) => `${i + 1}. ${r.error ?? "(no error recorded)"}`)
+      .join("\n");
+    await tx.insert(comments).values({
+      issueId: issue.id,
+      author: run.agent,
+      body: `Blocked after ${infraCancels} consecutive infrastructure-classified cancellations (no genuine failure or success in between). Recent errors:\n\n${list}`,
+    });
+  }
 }
 
 // ---------- claim ----------
@@ -337,7 +378,9 @@ export async function finishRun(db: Db, principal: string, runId: string, input:
       .returning();
     if (!updated) throw notFound(`Run ${runId}`);
     if (input.status === "succeeded") {
-      // The agent moves the issue itself (e.g. to in_review/done) via the issues API.
+      // A success ends any consecutive infra-cancel streak (PM-47). The agent moves the issue
+      // itself (e.g. to in_review/done) via the issues API.
+      await tx.update(issues).set({ infraCancelCount: 0 }).where(eq(issues.id, run.issueId));
       await recordActivity(tx, {
         actor: run.agent,
         type: "run.succeeded",
@@ -346,13 +389,17 @@ export async function finishRun(db: Db, principal: string, runId: string, input:
         data: { runId: run.id, prUrl: input.prUrl, summary: input.summary?.slice(0, 500) },
       });
     } else {
-      // Cancellations (pause, shutdown, lost lease) are not the agent's fault: don't burn an attempt.
+      // Cancellations (pause, shutdown, lost lease, infra errors) are not the agent's fault:
+      // don't burn an attempt. Infra-classified cancellations instead count toward a separate
+      // per-issue cap (PM-47) so an issue that always errors the same way doesn't retry forever.
+      const reason = input.error ?? input.status;
       await requeueIssue(
         tx,
         run,
         `run.${input.status}`,
-        input.error ?? input.status,
+        reason,
         input.status === "failed",
+        input.status === "cancelled" && isInfraError(reason),
       );
     }
     return updated;

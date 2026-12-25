@@ -33,4 +33,13 @@ describe("isInfraError (PM-46)", () => {
     expect(isInfraError("protected paths modified without the allow-protected label: .github/x")).toBe(false);
     expect(isInfraError('refusing to use API key source "ANTHROPIC_API_KEY"')).toBe(false);
   });
+
+  it("requires an HTTP-status context for bare 3-digit numbers starting with 5 (PM-47)", () => {
+    expect(isInfraError("expected 500 got 200 in test")).toBe(false);
+    expect(isInfraError("test failed: assertion 503 !== 200")).toBe(false);
+    expect(isInfraError("agent error: API Error: 529 overloaded")).toBe(true);
+    expect(isInfraError("agent error: HTTP 503")).toBe(true);
+    expect(isInfraError("agent error: status 500")).toBe(true);
+    expect(isInfraError("agent error: 500 Internal Server Error")).toBe(true);
+  });
 });

@@ -4,6 +4,8 @@
  */
 import type { RunEventInput, RunUsage } from "@pm/sdk";
 
+export { isAuthError } from "@pm/shared";
+
 export interface ClaudeResult {
   isError: boolean;
   text: string;
@@ -109,9 +111,4 @@ export function parseFinalMessage(text: string): { title?: string; summary: stri
   const summaryMatch = /SUMMARY:\s*([\s\S]+)$/m.exec(text);
   const summary = (summaryMatch?.[1] ?? text).replace(/^\s*TITLE:.*$/m, "").trim();
   return { title: title?.slice(0, 200), summary: clip(summary, 6000) };
-}
-
-const AUTH_ERROR = /not logged in|please run \/login|invalid api key|authentication/i;
-export function isAuthError(text: string): boolean {
-  return AUTH_ERROR.test(text);
 }

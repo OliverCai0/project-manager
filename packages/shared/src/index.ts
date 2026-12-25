@@ -269,6 +269,28 @@ export type FinishRunInput = z.infer<typeof FinishRunInput>;
 export const SetPauseInput = z.object({ paused: z.boolean(), reason: z.string().max(500).optional() });
 export type SetPauseInput = z.infer<typeof SetPauseInput>;
 
+// ---------- Outcome classification (PM-46, PM-47) ----------
+
+/** Transport-level auth failures the runner can't fix (CLI needs re-login, bad API key, ...). */
+const AUTH_ERROR = /not logged in|please run \/login|invalid api key|authentication/i;
+export function isAuthError(text: string): boolean {
+  return AUTH_ERROR.test(text);
+}
+
+/**
+ * Classifies an agent-step error as an infrastructure problem vs a genuine agent failure
+ * (PM-46, incident 2026-12-15; tightened PM-47). Transport errors, auth errors, rate/usage
+ * limits and stalls/timeouts are the runner's or Anthropic's fault, not the agent's. The 5xx
+ * match requires an HTTP-status context (status/HTTP/API Error/"... Internal") so ordinary
+ * numbers in agent error text (e.g. "expected 500 got 200") aren't misclassified as infra.
+ */
+const INFRA_ERROR =
+  /connection closed|connection reset|stalled mid-stream|socket hang up|ECONNRESET|ETIMEDOUT|network error|overloaded|(?:status|http)\s*:?\s*5\d{2}\b|\b5\d{2}\s*internal\b|api error:?\s*5\d{2}\b|internal server error|bad gateway|service unavailable|gateway timeout|rate[ _-]?limit|usage limit|quota exceeded|too many requests|\b429\b|exited \d+ without a result|no output for|exceeded its .* hard cap/i;
+
+export function isInfraError(text: string): boolean {
+  return isAuthError(text) || INFRA_ERROR.test(text);
+}
+
 // ---------- Agent profiles & routing rules (PM-38) ----------
 
 /** Issue label that overrides routing: `model:<profile-name>` or `model:<literal-model>`. */
