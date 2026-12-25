@@ -17,6 +17,23 @@ import {
 const FAKE = fileURLToPath(new URL("../../test/fixtures/fake-claude.mjs", import.meta.url));
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 
+interface FakeDoc {
+  title: string;
+  body: string;
+  status: string;
+  updatedAt: string;
+}
+
+// Mimics the server's listDocuments filtering/ordering (status match, newest-updated first)
+// so tests can prove the reviewer asks for and uses only the accepted north star.
+function fakeListDocuments(docs: FakeDoc[]) {
+  return async (_appKey: string, q: { status?: string; limit?: number }) =>
+    docs
+      .filter((d) => !q.status || d.status === q.status)
+      .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
+      .slice(0, q.limit ?? docs.length);
+}
+
 const issue = {
   ref: "T1-7",
   appKey: "T1",
@@ -138,14 +155,14 @@ describe("claudeReviewStep (fake claude binary)", () => {
     delete process.env.ANTHROPIC_API_KEY;
   });
 
-  function ctx() {
+  function ctx(docs: FakeDoc[] = []) {
     const events: { type: string; message: string }[] = [];
     const c = {
       run: { id: "1234567890abcdef", attempt: 1 } as Run,
       issue,
       config: {} as never,
       api: {
-        listDocuments: async () => [],
+        listDocuments: fakeListDocuments(docs),
         getDocument: async () => ({ body: "", title: "" }) as any,
       } as never,
       signal: new AbortController().signal,
@@ -170,6 +187,31 @@ describe("claudeReviewStep (fake claude binary)", () => {
     expect(r.args).not.toContain("--mcp-config");
     expect(r.args.join(" ")).toContain("--disallowedTools");
     expect(r.sawAnthropicKey).toBe(false);
+  });
+
+  it("reviewer prompt uses only the accepted north star, ignoring a newer draft (PM-48)", async () => {
+    const { c } = ctx([
+      { title: "Draft NS", body: "DRAFT_MARKER", status: "draft", updatedAt: "2026-01-03T00:00:00Z" },
+      {
+        title: "Older accepted NS",
+        body: "OLD_ACCEPTED_MARKER",
+        status: "accepted",
+        updatedAt: "2026-01-01T00:00:00Z",
+      },
+      {
+        title: "Newer accepted NS",
+        body: "NEW_ACCEPTED_MARKER",
+        status: "accepted",
+        updatedAt: "2026-01-02T00:00:00Z",
+      },
+    ]);
+    const review = await claudeReviewStep(c, dir, input);
+    expect(review.verdict).toBe("approve");
+    const r = JSON.parse(await readFile(`${report}.review`, "utf8"));
+    const prompt = r.args[r.args.indexOf("-p") + 1] as string;
+    expect(prompt).toContain("NEW_ACCEPTED_MARKER");
+    expect(prompt).not.toContain("DRAFT_MARKER");
+    expect(prompt).not.toContain("OLD_ACCEPTED_MARKER");
   });
 
   it("requests changes with actionable feedback", async () => {
