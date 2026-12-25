@@ -15,7 +15,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import type { ReactNode } from "react";
-import { addCommentAction, setIssueStateAction } from "@/app/actions/issues";
+import { addCommentAction, resetAttemptsAction, setIssueStateAction } from "@/app/actions/issues";
 import { getOwnerLogin } from "@/auth";
 import { CommentForm } from "@/components/comment-form";
 import { Markdown } from "@/components/markdown";
@@ -248,7 +248,22 @@ export default async function IssuePage({ params }: Params) {
               "—"
             )}
           </Field>
-          <Field label="Attempts">{issue.attemptCount}</Field>
+          <Field label="Attempts">
+            <div className="flex items-center gap-2">
+              <span data-testid="issue-attempts">{issue.attemptCount}</span>
+              {issue.attemptCount > 0 ? (
+                <form action={resetAttemptsAction.bind(null, issue.ref)}>
+                  <button
+                    type="submit"
+                    className="rounded-md border border-neutral-800 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-900"
+                    title="Give the runner fresh attempts at this issue"
+                  >
+                    {issue.state === "blocked" ? "Reset attempts & unblock" : "Reset attempts"}
+                  </button>
+                </form>
+              ) : null}
+            </div>
+          </Field>
           <Field label="Created">
             <Actor actor={issue.createdBy} />
             <div className="text-xs text-neutral-500">{formatTime(issue.createdAt)}</div>
