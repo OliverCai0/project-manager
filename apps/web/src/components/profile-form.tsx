@@ -56,17 +56,23 @@ export function ProfileForm({
         </label>
       ) : null}
 
-      <label className="block">
-        <span className="mb-1 block text-xs text-neutral-400">Model</span>
-        <input
-          name="model"
-          defaultValue={v("model", "")}
-          placeholder="e.g., sonnet, haiku, opus"
-          className={input}
-        />
-        <p className="mt-1 text-xs text-neutral-500">Passed to `claude --model`.</p>
+      {/* Help text and errors sit outside the <label> so its accessible name is exactly "Model". */}
+      <div>
+        <label className="block">
+          <span className="mb-1 block text-xs text-neutral-400">Model</span>
+          <input
+            name="model"
+            defaultValue={v("model", "")}
+            placeholder="e.g., sonnet, haiku, opus"
+            aria-describedby="profile-model-help"
+            className={input}
+          />
+        </label>
+        <p id="profile-model-help" className="mt-1 text-xs text-neutral-500">
+          Passed to `claude --model`.
+        </p>
         {err("model")}
-      </label>
+      </div>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <label className="block">
