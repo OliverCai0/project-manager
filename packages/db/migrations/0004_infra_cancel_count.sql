@@ -1,0 +1,1 @@
+ALTER TABLE "issues" ADD COLUMN "infra_cancel_count" integer DEFAULT 0 NOT NULL;

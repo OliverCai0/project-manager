@@ -68,6 +68,8 @@ export const issues = pgTable(
     /** "user:<login>" or "agent:<name>"; null = unassigned. */
     assignee: text("assignee"),
     attemptCount: integer("attempt_count").notNull().default(0),
+    /** Consecutive infra-classified cancellations since the last success/genuine failure (PM-47). */
+    infraCancelCount: integer("infra_cancel_count").notNull().default(0),
     createdBy: text("created_by").notNull(),
     ...timestamps,
   },

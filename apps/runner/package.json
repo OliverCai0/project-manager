@@ -11,7 +11,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@pm/sdk": "workspace:*"
+    "@pm/sdk": "workspace:*",
+    "@pm/shared": "workspace:*"
   },
   "devDependencies": {
     "@pm/api": "workspace:*",

@@ -38,6 +38,9 @@ importers:
       '@pm/sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
+      '@pm/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
     devDependencies:
       '@pm/api':
         specifier: workspace:*

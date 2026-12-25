@@ -29,6 +29,13 @@
       "when": 1797646320431,
       "tag": "0003_agent_profiles",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798178318064,
+      "tag": "0004_infra_cancel_count",
+      "breakpoints": true
     }
   ]
 }
