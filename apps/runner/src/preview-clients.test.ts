@@ -71,3 +71,88 @@ describe("vercelRestClient", () => {
     expect(seen.at(-1)).toBe("DELETE /v13/deployments/p1?teamId=team_x");
   });
 });
+
+/** Fake Vercel server that 403s with invalidToken a fixed number of times, then succeeds. */
+async function fakeVercelWithExpiringToken(invalidResponses: number) {
+  let calls = 0;
+  const authHeaders: string[] = [];
+  server = createServer((req, res) => {
+    calls++;
+    authHeaders.push(req.headers.authorization ?? "");
+    res.setHeader("content-type", "application/json");
+    if (calls <= invalidResponses) {
+      res.statusCode = 403;
+      return res.end(
+        JSON.stringify({ error: { code: "invalidToken", message: "The access token is invalid" } }),
+      );
+    }
+    return res.end(JSON.stringify({ deployments: [] }));
+  });
+  await new Promise<void>((r) => server?.listen(0, "127.0.0.1", r));
+  const { port } = server.address() as AddressInfo;
+  return { baseUrl: `http://127.0.0.1:${port}`, calls: () => calls, authHeaders };
+}
+
+describe("vercelRestClient token refresh (PM-50)", () => {
+  it("refreshes the token once on a 403 invalidToken response and retries with the fresh token", async () => {
+    const { baseUrl, calls, authHeaders } = await fakeVercelWithExpiringToken(1);
+    let refreshCalls = 0;
+    const client = vercelRestClient({
+      project: "project-manager",
+      token: "stale-token",
+      baseUrl,
+      refreshToken: async () => {
+        refreshCalls++;
+        return "fresh-token";
+      },
+    });
+
+    const list = await client.listDeployments();
+
+    expect(list).toEqual([]);
+    expect(refreshCalls).toBe(1);
+    expect(calls()).toBe(2);
+    expect(authHeaders).toEqual(["Bearer stale-token", "Bearer fresh-token"]);
+  });
+
+  it("refreshes only once and throws if the retried request still 403s invalidToken", async () => {
+    const { baseUrl, calls } = await fakeVercelWithExpiringToken(2);
+    let refreshCalls = 0;
+    const client = vercelRestClient({
+      project: "project-manager",
+      token: "stale-token",
+      baseUrl,
+      refreshToken: async () => {
+        refreshCalls++;
+        return "still-stale-token";
+      },
+    });
+
+    await expect(client.listDeployments()).rejects.toThrow(/403/);
+    expect(refreshCalls).toBe(1);
+    expect(calls()).toBe(2);
+  });
+
+  it("does not refresh on a 403 that is not an invalid-token error", async () => {
+    server = createServer((_req, res) => {
+      res.statusCode = 403;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ error: { code: "forbidden", message: "no access to this team" } }));
+    });
+    await new Promise<void>((r) => server?.listen(0, "127.0.0.1", r));
+    const { port } = server.address() as AddressInfo;
+    let refreshCalls = 0;
+    const client = vercelRestClient({
+      project: "project-manager",
+      token: "t",
+      baseUrl: `http://127.0.0.1:${port}`,
+      refreshToken: async () => {
+        refreshCalls++;
+        return "x";
+      },
+    });
+
+    await expect(client.listDeployments()).rejects.toThrow(/403/);
+    expect(refreshCalls).toBe(0);
+  });
+});
