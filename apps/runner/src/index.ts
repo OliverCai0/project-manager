@@ -8,6 +8,13 @@ import { noopExecutor } from "./executors/noop";
 import { countOpenAgentPrs, ghCliGitHubClient, vercelRestClient } from "./preview-clients";
 import { openAgentPrGate, runPreviewSweepLoop, sweepPreviews } from "./preview-sweep";
 import { runRunner } from "./runner";
+import {
+  checkForUpdate,
+  gitSelfUpdate,
+  pnpmSelfUpdateCommands,
+  SELF_UPDATE_EXIT_CODE,
+  throttle,
+} from "./self-update";
 import type { Executor, Logger } from "./types";
 
 const log: Logger = {
@@ -80,8 +87,33 @@ async function main() {
       ? openAgentPrGate({ max: config.maxOpenPrs, count: countOpenAgentPrs(github), log })
       : undefined;
 
-  await runRunner({ config, api, executor, log, signal: controller.signal, openPrCheck });
-  process.exit(0);
+  // Pick up merged runner changes between runs (PM-43): while idle, at most every
+  // PM_SELF_UPDATE_INTERVAL_MS, fetch origin and update this checkout in place if it's safe.
+  // `process.cwd()` is the dedicated checkout the daemon runs from (see README).
+  const selfUpdateCheck =
+    config.selfUpdateIntervalMs > 0
+      ? throttle(
+          () =>
+            checkForUpdate({
+              git: gitSelfUpdate(process.cwd()),
+              commands: pnpmSelfUpdateCommands(process.cwd(), controller.signal),
+              log,
+            }),
+          config.selfUpdateIntervalMs,
+        )
+      : undefined;
+  const selfUpdate = selfUpdateCheck ? async () => (await selfUpdateCheck()).updated : undefined;
+
+  const stats = await runRunner({
+    config,
+    api,
+    executor,
+    log,
+    signal: controller.signal,
+    openPrCheck,
+    selfUpdate,
+  });
+  process.exit(stats.restartForUpdate ? SELF_UPDATE_EXIT_CODE : 0);
 }
 
 main().catch((err) => {

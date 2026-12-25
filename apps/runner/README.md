@@ -34,6 +34,7 @@ supervise: heartbeat every 30s (5-min lease) · batch events · abort on lost le
 | `PM_PREVIEW_SWEEP_INTERVAL_MS`             | `900000` (15 min)                        | how often to sweep stale Vercel preview deployments (PM-45, 0 disables)       |
 | `PM_VERCEL_PROJECT`                        | `project-manager`                        | Vercel project whose previews are swept (empty disables the sweep)            |
 | `PM_VERCEL_TEAM`                           | —                                        | Vercel team id/slug, if the project is team-scoped                            |
+| `PM_SELF_UPDATE_INTERVAL_MS`               | `900000` (15 min)                        | how often to check origin for runner changes while idle (PM-43, 0 disables)   |
 
 ## Claude executor (`PM_EXECUTOR=claude`)
 
@@ -94,6 +95,26 @@ runner (`src/preview-sweep.ts`):
   agent PRs (branches `agent/…`) are open, so a review backlog can't silently consume preview /
   Neon capacity. Logged once when the cap engages; claiming resumes as the backlog drains.
 
+## Self-update (PM-43)
+
+The pinned checkout this daemon runs from (see "Run as a background service" below) used to need
+a human to pull merged runner changes by hand — `git checkout origin/main && pnpm install &&
+launchctl kickstart -k`, timed around in-flight runs so a checkout swap never corrupts a worktree
+mid-run. Now the runner does this itself, at most every `PM_SELF_UPDATE_INTERVAL_MS` (default 15
+min, 0 disables), but only while idle (`src/self-update.ts`):
+
+- **Only when no run is in flight** — checked at the top of every loop iteration, the same place
+  the other preflight gates run.
+- `git fetch origin main`; if the remote hasn't moved, or the diff doesn't touch `apps/runner/`,
+  `packages/sdk/`, `packages/shared/` or the lockfile, nothing happens.
+- Otherwise: `git checkout --detach <new commit>` → `pnpm install --frozen-lockfile` → the
+  runner's own unit tests (`pnpm --filter @pm/runner test`), resource-limited like every other
+  subprocess (PM-31). **Both must pass.**
+- On success, the process exits with code `75` so `KeepAlive` restarts it onto the new code. On
+  any failure (fetch, install or test), the checkout is reset back to the commit it started from
+  and the reason is logged (`self-update: ... failed, staying on <sha>`) instead of silently
+  claiming work on code that doesn't even install.
+
 ## Run
 
 ```bash
@@ -112,7 +133,7 @@ tail -f ~/Library/Logs/pm-runner.log
 launchctl bootout gui/$(id -u)/com.projectmanager.runner
 ```
 
-`KeepAlive` restarts it if it crashes; API outages are handled inside the loop with exponential backoff (2s → 5 min).
+`KeepAlive` restarts it on any exit — crash, clean shutdown, or exit code `75` (self-update, PM-43, above). API outages are handled inside the loop with exponential backoff (2s → 5 min).
 
 The first time the service runs `claude`, macOS may show a Keychain dialog ("claude wants to use … Claude Code-credentials"). Click **Always Allow**. Until then the preflight times out after 20s and the runner doesn't claim work.
 

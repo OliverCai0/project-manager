@@ -75,6 +75,7 @@ describe("review flow against the real API (in-process)", () => {
       previewSweepIntervalMs: 0,
       vercelProject: "",
       vercelTeam: "",
+      selfUpdateIntervalMs: 0,
       version: "0",
     };
 
