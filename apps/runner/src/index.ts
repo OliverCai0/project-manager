@@ -12,7 +12,7 @@ import { planNextIssuesViaClaudeMcp } from "./llm/director-plan";
 import { DEFAULT_LOCAL_MODEL_CONFIG } from "./llm/local";
 import { keepPrsOnce, runPrKeeperLoop } from "./pr-keeper";
 import { ghCliKeeperClient } from "./pr-keeper-clients";
-import { countOpenAgentPrs, ghCliGitHubClient, vercelRestClient } from "./preview-clients";
+import { countOpenAgentPrs, ghCliGitHubClient, ghViewerLogin, vercelRestClient } from "./preview-clients";
 import { openAgentPrGate, runPreviewSweepLoop, sweepPreviews } from "./preview-sweep";
 import { runRunner } from "./runner";
 import {
@@ -114,7 +114,11 @@ async function main() {
   // Don't claim new work while the review backlog holds preview/Neon capacity.
   const openPrCheck =
     config.maxOpenPrs > 0
-      ? openAgentPrGate({ max: config.maxOpenPrs, count: countOpenAgentPrs(github), log })
+      ? openAgentPrGate({
+          max: config.maxOpenPrs,
+          count: countOpenAgentPrs(github, ghViewerLogin(repoDir)),
+          log,
+        })
       : undefined;
 
   // Chat (PM-42): an isolated loop, separate from the coding-run claim loop above, so a slow

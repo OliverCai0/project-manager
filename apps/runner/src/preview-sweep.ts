@@ -56,6 +56,13 @@ export interface OpenPr {
   number: number;
   branch: string;
   headSha: string;
+  /**
+   * True only when the PR's head branch lives in this repo (not a fork). The repo is public, so
+   * fork PRs are untrusted input: never counted, kept alive, or given statuses (PM-65).
+   */
+  sameRepo?: boolean;
+  /** GitHub login that opened the PR. */
+  author?: string;
 }
 
 export interface GitHubClient {
@@ -90,7 +97,8 @@ export async function sweepPreviews(opts: {
   const minAgeMs = opts.minAgeMs ?? DEFAULT_MIN_AGE_MS;
   const result: SweepResult = { deleted: [], statuses: [] };
 
-  const prs = await github.listOpenPrs();
+  // Fork PRs (or unknown provenance) are ignored entirely — fail closed (PM-65).
+  const prs = (await github.listOpenPrs()).filter((p) => p.sameRepo === true);
   const openBranches = new Set(prs.map((p) => p.branch));
   const deployments = await vercel.listDeployments();
   // Only ever act on deployments Vercel itself marks as previews; production and anything with
