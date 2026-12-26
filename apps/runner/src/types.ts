@@ -9,6 +9,7 @@ export type RunnerApi = Pick<
   | "heartbeatRun"
   | "appendRunEvents"
   | "finishRun"
+  | "getIssue"
   | "updateIssue"
   | "addComment"
   | "listComments"

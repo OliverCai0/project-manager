@@ -28,6 +28,7 @@ const config = (over: Partial<RunnerConfig> = {}): RunnerConfig => ({
   autoMerge: false,
   maxOpenPrs: 4,
   previewSweepIntervalMs: 0,
+  prKeeperIntervalMs: 0,
   vercelProject: "",
   vercelTeam: "",
   selfUpdateIntervalMs: 0,

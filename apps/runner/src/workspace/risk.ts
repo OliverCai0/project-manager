@@ -33,7 +33,7 @@ const RISKY_PATHS: { re: RegExp; reason: string }[] = [
   { re: /^\.githooks\//, reason: "touches git hooks" },
   {
     // The code that decides what agents may merge must never approve changes to itself.
-    re: /^apps\/runner\/src\/(workspace\/|executors\/|resources\.ts$|supervisor\.ts$|runner\.ts$|config\.ts$|self-update\.ts$)|^packages\/api\/src\/services\/runs\.ts$/,
+    re: /^apps\/runner\/src\/(workspace\/|executors\/|resources\.ts$|supervisor\.ts$|runner\.ts$|config\.ts$|self-update\.ts$|pr-keeper(-clients)?\.ts$)|^packages\/api\/src\/services\/runs\.ts$/,
     reason: "changes runner safety / merge-gate code",
   },
   {

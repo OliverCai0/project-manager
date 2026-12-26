@@ -73,6 +73,7 @@ describe("review flow against the real API (in-process)", () => {
       autoMerge: true,
       maxOpenPrs: 0,
       previewSweepIntervalMs: 0,
+      prKeeperIntervalMs: 0,
       vercelProject: "",
       vercelTeam: "",
       selfUpdateIntervalMs: 0,
