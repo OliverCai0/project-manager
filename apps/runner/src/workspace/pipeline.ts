@@ -106,6 +106,12 @@ export interface PipelineDeps {
   }) => Promise<string>;
   /** Auto-merge reviewer-approved PRs (falls back to config.autoMerge). */
   autoMerge?: boolean;
+  /**
+   * Called right after a squash-merge (PM-68): the merged PR's preview is now deletable
+   * regardless of age, so the preview sweep is run immediately instead of waiting out its
+   * interval. Never thrown from — a failure here must not affect the run's outcome.
+   */
+  onMerged?: () => Promise<void>;
   baseBranch?: string;
   remote?: string;
   validateTimeoutMs?: number;
@@ -700,6 +706,10 @@ export async function runPipeline(ctx: RunContext, deps: PipelineDeps): Promise<
               );
             }
             if (merged) {
+              await tolerate(
+                "sweeping stale previews after merge",
+                () => deps.onMerged?.() ?? Promise.resolve(),
+              );
               step("squash-merged; running production smoke check", { prUrl });
               const smokeProblem = await (deps.smokeCheck ?? healthSmokeCheck(config.apiUrl))({
                 prUrl,

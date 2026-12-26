@@ -7,8 +7,8 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { GitHubClient, OpenPr, PreviewDeployment, VercelClient } from "./preview-sweep";
-import { run } from "./workspace/exec";
+import type { ClosedPr, GitHubClient, OpenPr, PreviewDeployment, VercelClient } from "./preview-sweep";
+import { exec, run } from "./workspace/exec";
 
 /**
  * Resolve a Vercel API token: VERCEL_TOKEN env var, else the Vercel CLI's auth.json (the Mac
@@ -172,6 +172,33 @@ export function ghCliGitHubClient(dir: string): GitHubClient {
         sameRepo: r.isCrossRepository === false,
         author: r.author?.login,
       }));
+    },
+    async listClosedPrs(): Promise<ClosedPr[]> {
+      const out = await run(
+        "gh",
+        ["pr", "list", "--state", "all", "--limit", "300", "--json", "headRefName,state,isCrossRepository"],
+        dir,
+      );
+      const rows = JSON.parse(out || "[]") as {
+        headRefName: string;
+        state?: string;
+        isCrossRepository?: boolean;
+      }[];
+      return rows
+        .filter((r) => r.state && r.state !== "OPEN")
+        .map((r) => ({
+          branch: r.headRefName,
+          state: r.state === "MERGED" ? ("MERGED" as const) : ("CLOSED" as const),
+          sameRepo: r.isCrossRepository === false,
+        }));
+    },
+    async branchExists(branch): Promise<boolean> {
+      const r = await exec("gh", ["api", `repos/{owner}/{repo}/branches/${branch}`], { cwd: dir });
+      if (r.code === 0) return true;
+      if (/404|not found/i.test(`${r.stdout}${r.stderr}`)) return false;
+      // Anything else (rate limit, network blip) is unknown, not "gone" — the caller treats a
+      // thrown branchExists() the same as "still exists" and falls back to the min-age guard.
+      throw new Error(`gh api branches/${branch} failed (${r.code}): ${r.stderr.trim() || r.stdout.trim()}`);
     },
     async getStatus(sha, context): Promise<string | null> {
       // Combined status: the newest status per context.

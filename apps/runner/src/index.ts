@@ -2,6 +2,7 @@
  * Runner daemon entry point.
  *   pnpm --filter @pm/runner start          (see apps/runner/README.md for config + launchd)
  */
+import type { RunnerHeartbeatEventInput } from "@pm/sdk";
 import { PmClient } from "@pm/sdk";
 import { runChatPollLoop } from "./chat-poll";
 import { loadConfig, validateConfig } from "./config";
@@ -13,7 +14,13 @@ import { DEFAULT_LOCAL_MODEL_CONFIG } from "./llm/local";
 import { keepPrsOnce, runPrKeeperLoop } from "./pr-keeper";
 import { ghCliKeeperClient } from "./pr-keeper-clients";
 import { countOpenAgentPrs, ghCliGitHubClient, ghViewerLogin, vercelRestClient } from "./preview-clients";
-import { openAgentPrGate, runPreviewSweepLoop, sweepPreviews } from "./preview-sweep";
+import {
+  openAgentPrGate,
+  runPreviewSweepLoop,
+  type SweepResult,
+  sweepPreviews,
+  triggerPreviewSweep,
+} from "./preview-sweep";
 import { runRunner } from "./runner";
 import {
   checkForUpdate,
@@ -23,6 +30,7 @@ import {
   throttle,
 } from "./self-update";
 import type { Executor, Logger } from "./types";
+import type { PipelineDeps } from "./workspace/pipeline";
 
 const log: Logger = {
   info: (msg, data) =>
@@ -33,10 +41,13 @@ const log: Logger = {
     console.error(JSON.stringify({ t: new Date().toISOString(), level: "error", msg, ...data })),
 };
 
-async function loadExecutor(name: string): Promise<Executor> {
+async function loadExecutor(name: string, overrides: Partial<PipelineDeps> = {}): Promise<Executor> {
   if (name === "noop") return noopExecutor;
   // Later executors are loaded lazily so the noop runner has no extra requirements.
   const mod = await import(`./executors/${name}.ts`).catch(() => null);
+  // Executors built on the shared pipeline (currently just "claude") expose a factory so the
+  // caller can override pipeline deps (PM-68: onMerged); others just use their fixed default.
+  if (typeof mod?.createClaudeExecutor === "function") return mod.createClaudeExecutor(overrides) as Executor;
   if (!mod?.default) throw new Error(`unknown executor: ${name}`);
   return mod.default as Executor;
 }
@@ -47,12 +58,6 @@ async function main() {
   if (problems.length) {
     for (const p of problems) log.error(`config: ${p}`);
     process.exit(1);
-  }
-  const executor = await loadExecutor(config.executor);
-  log.info("checking executor", { executor: config.executor });
-  if (executor.preflight) {
-    const problem = await executor.preflight();
-    if (problem) log.warn("executor preflight failed; the runner will wait and retry", { problem });
   }
   const api = new PmClient({ baseUrl: config.apiUrl, token: config.token });
 
@@ -69,6 +74,13 @@ async function main() {
   const repoDir = config.repos[config.appKeys[0] ?? ""] ?? process.cwd();
   const github = ghCliGitHubClient(repoDir);
 
+  // Events queued by loops outside the main claim loop, flushed with the next heartbeat (PM-68).
+  const extraEvents: RunnerHeartbeatEventInput[] = [];
+  // Runs the sweep (periodic or triggered) and queues any provisioning-failure reports it found
+  // as runner events, so a check against the alerts API (PM-55) can fire on them.
+  let sweepOnce: (() => Promise<SweepResult>) | undefined;
+  let onMergedSweep: (() => Promise<void>) | undefined;
+
   // Periodic sweep of stale preview deployments (frees their Neon branches) + failing status
   // for errored previews of open PRs.
   if (config.previewSweepIntervalMs > 0 && config.vercelProject) {
@@ -80,12 +92,25 @@ async function main() {
       project: config.vercelProject,
       intervalMs: config.previewSweepIntervalMs,
     });
+    sweepOnce = async () => {
+      const result = await sweepPreviews({ vercel, github, log });
+      for (const f of result.provisioningFailures) extraEvents.push({ type: "preview", message: f.message });
+      return result;
+    };
+    onMergedSweep = () => triggerPreviewSweep({ sweep: sweepOnce as () => Promise<SweepResult>, log });
     void runPreviewSweepLoop({
       intervalMs: config.previewSweepIntervalMs,
       signal: controller.signal,
       log,
-      sweep: () => sweepPreviews({ vercel, github, log }),
+      sweep: sweepOnce,
     });
+  }
+
+  const executor = await loadExecutor(config.executor, { onMerged: onMergedSweep });
+  log.info("checking executor", { executor: config.executor });
+  if (executor.preflight) {
+    const problem = await executor.preflight();
+    if (problem) log.warn("executor preflight failed; the runner will wait and retry", { problem });
   }
 
   // PR keeper (PM-62): between coding runs, keep every open agent PR mergeable — update stale
@@ -107,6 +132,7 @@ async function main() {
           attempts,
           resolveConflicts: (opts) => claudeResolveConflicts({ ...opts, log }),
           signal: controller.signal,
+          onMerged: onMergedSweep,
         }),
     });
   }
@@ -205,6 +231,7 @@ async function main() {
     signal: controller.signal,
     openPrCheck,
     selfUpdate,
+    extraEvents: () => extraEvents.splice(0, extraEvents.length),
   });
   process.exit(stats.restartForUpdate || stats.restartRequested ? SELF_UPDATE_EXIT_CODE : 0);
 }
