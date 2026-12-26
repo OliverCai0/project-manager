@@ -21,6 +21,7 @@ export {
   rejectChatAction,
   setChatThreadActive,
 } from "./services/chat";
+export { computeDigest, type Digest } from "./services/digest";
 export {
   createDocument,
   type DocumentDto,

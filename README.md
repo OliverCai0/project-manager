@@ -67,3 +67,7 @@ Setup (secrets never go in this repo):
    The `Owner alerts` workflow then calls `POST /api/v1/alerts/check` every ~10 minutes. Also set
    the Actions secret `NTFY_TOPIC_URL` (same value as in Vercel) for the production-unreachable fallback.
 5. Test: Actions → Owner alerts → Run workflow, or press **Run check now** on `/alerts`.
+
+**Daily digest (PM-63):** the first check after 8:00 (`PM_DIGEST_HOUR`, timezone `PM_DIGEST_TZ`,
+default `America/New_York`) sends one quiet notification summarizing the last 24h — shipped, open
+PRs (and which need your review), blocked, needs-owner, queue depth, incidents — linking to `/digest`.
