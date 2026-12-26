@@ -45,6 +45,12 @@ export default async function AppPage({
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <PaletteButton />
           <Link
+            href={`/apps/${app.key}/board`}
+            className="rounded-md border border-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-900"
+          >
+            Board
+          </Link>
+          <Link
             href={`/apps/${app.key}/chat`}
             className="rounded-md border border-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-900"
           >
