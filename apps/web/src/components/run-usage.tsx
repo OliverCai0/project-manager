@@ -4,7 +4,8 @@ import { formatNotionalCostUsd, formatTokenCount, totalNotionalCostUsd, totalTok
 /** Tokens + notional cost per model (PM-66). The cost is informational, never a charge — runs
  *  use the Claude subscription, not a metered API key. */
 export function RunUsageSummary({ usage }: { usage: RunUsage | null }) {
-  const models = usage ? Object.entries(usage) : [];
+  // Skip non-object entries: rows recorded before PM-66 used a flat { inputTokens, … } shape.
+  const models = usage ? Object.entries(usage).filter(([, u]) => !!u && typeof u === "object") : [];
   if (!models.length) return <span className="text-neutral-500">—</span>;
 
   return (

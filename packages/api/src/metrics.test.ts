@@ -74,7 +74,8 @@ describe("computeMetrics", () => {
       startedAt: at("2026-12-25T10:00:00Z"),
       finishedAt: at("2026-12-25T10:10:00Z"),
       model: "sonnet",
-      usage: { model: "sonnet", inputTokens: 100, outputTokens: 50, costUsd: 0.5 },
+      // A legacy (pre-PM-66) flat usage row is still counted.
+      usage: { model: "sonnet", inputTokens: 100, outputTokens: 50, costUsd: 0.5 } as never,
     });
     await run(a.id, {
       status: "succeeded",
@@ -83,7 +84,11 @@ describe("computeMetrics", () => {
       startedAt: at("2026-12-26T09:00:00Z"),
       finishedAt: at("2026-12-26T09:20:00Z"),
       model: "sonnet",
-      usage: { inputTokens: 200, outputTokens: 100, cacheReadTokens: 1000, costUsd: 1.25 },
+      // Per-model usage (PM-66): worker on sonnet + reviewer on haiku in one run.
+      usage: {
+        sonnet: { inputTokens: 200, outputTokens: 100, cacheReadTokens: 1000, costUsd: 1.25 },
+        haiku: { inputTokens: 10, outputTokens: 5, costUsd: 0.01 },
+      },
     });
     // Issue B: an infra-cancelled run (excluded from success rate and durations), haiku, no usage.
     await run(b.id, {
@@ -119,7 +124,12 @@ describe("computeMetrics", () => {
       cacheReadTokens: 1000,
       costUsd: 1.75,
     });
-    expect(m.byModel.find((x) => x.model === "haiku")).toMatchObject({ runs: 1, inputTokens: 0 });
+    // haiku: the cancelled run (no usage) + the reviewer step of A's second run.
+    expect(m.byModel.find((x) => x.model === "haiku")).toMatchObject({
+      runs: 2,
+      inputTokens: 10,
+      outputTokens: 5,
+    });
     expect(m.byModel.some((x) => x.model === "opus")).toBe(false);
   });
 
