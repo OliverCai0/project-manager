@@ -24,7 +24,52 @@ export function buildFallbackPrompt(conversation: ChatMessage[]): string {
 /** Strips a ```json ... ``` fence if the model wrapped its output despite being asked not to. */
 export function extractJson(text: string): string {
   const fenced = /```(?:json)?\s*([\s\S]*?)\s*```/.exec(text);
-  return (fenced?.[1] ?? text).trim();
+  const candidate = (fenced?.[1] ?? text).trim();
+  if (isJson(candidate)) return candidate;
+  // Models sometimes wrap the object in prose ("The board looks healthy… {…}"): fall back to the
+  // LAST balanced top-level {...} that parses, since the instructions ask for it at the end.
+  const objects = balancedObjects(candidate);
+  for (let i = objects.length - 1; i >= 0; i--) {
+    const o = objects[i] as string;
+    if (isJson(o)) return o;
+  }
+  return candidate; // let the caller's JSON.parse report the original error
+}
+
+function isJson(s: string): boolean {
+  try {
+    JSON.parse(s);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Top-level `{...}` spans, brace-balanced and string-aware (braces inside strings don't count). */
+function balancedObjects(text: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (c === "\\") escaped = true;
+      else if (c === '"') inString = false;
+      continue;
+    }
+    if (c === '"' && depth > 0) inString = true;
+    else if (c === "{") {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (c === "}" && depth > 0) {
+      depth--;
+      if (depth === 0 && start >= 0) out.push(text.slice(start, i + 1));
+    }
+  }
+  return out;
 }
 
 export interface ClaudeFallbackDeps {
