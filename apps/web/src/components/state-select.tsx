@@ -21,7 +21,7 @@ export function StateSelect({
         defaultValue={state}
         disabled={pending}
         onChange={() => formRef.current?.requestSubmit()}
-        className="rounded-md border border-neutral-800 bg-neutral-900 px-2 py-1 text-xs text-neutral-100"
+        className="min-h-11 rounded-md border border-neutral-800 bg-neutral-900 px-2 py-1 text-xs text-neutral-100 sm:min-h-0"
       >
         {ISSUE_STATES.map((s) => (
           <option key={s} value={s}>

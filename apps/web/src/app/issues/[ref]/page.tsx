@@ -67,7 +67,7 @@ export default async function IssuePage({ params }: Params) {
   ]);
 
   return (
-    <main className="mx-auto max-w-6xl px-6 py-8">
+    <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
       <nav className="mb-6 text-sm text-neutral-500">
         <Link href="/" className="hover:text-neutral-200">
           ← All issues
@@ -82,22 +82,32 @@ export default async function IssuePage({ params }: Params) {
         ) : null}
       </nav>
 
-      <header className="mb-8">
+      {/* Sticky on mobile so the primary actions stay reachable while scrolling a long issue. */}
+      <header className="sticky top-0 z-10 -mx-4 mb-8 bg-neutral-950/95 px-4 py-3 backdrop-blur sm:static sm:mx-0 sm:bg-transparent sm:px-0 sm:py-0 sm:backdrop-blur-none">
         <div className="mb-1 font-mono text-sm text-neutral-500" data-testid="issue-ref">
           {issue.ref}
         </div>
-        <div className="flex items-start justify-between gap-4">
-          <h1 className="text-2xl font-semibold text-neutral-100">{issue.title}</h1>
-          <Link
-            href={`/issues/${issue.ref}/edit`}
-            className="shrink-0 rounded-md border border-neutral-800 px-3 py-1.5 text-sm text-neutral-300 hover:bg-neutral-900"
-          >
-            Edit
-          </Link>
+        <div className="flex items-start justify-between gap-3">
+          <h1 className="min-w-0 break-words text-lg font-semibold text-neutral-100 sm:text-2xl">
+            {issue.title}
+          </h1>
+          <div className="flex shrink-0 items-center gap-2">
+            <StateSelect
+              key={issue.state}
+              state={issue.state}
+              action={setIssueStateAction.bind(null, issue.ref)}
+            />
+            <Link
+              href={`/issues/${issue.ref}/edit`}
+              className="rounded-md border border-neutral-800 px-3 py-1.5 text-sm text-neutral-300 hover:bg-neutral-900"
+            >
+              Edit
+            </Link>
+          </div>
         </div>
       </header>
 
-      <div className="grid gap-10 md:grid-cols-[1fr_260px]">
+      <div className="grid gap-8 sm:gap-10 md:grid-cols-[1fr_260px]">
         <div className="min-w-0 space-y-8">
           <Section title="Description">
             {issue.description ? <Markdown>{issue.description}</Markdown> : <Empty>No description.</Empty>}
@@ -146,10 +156,10 @@ export default async function IssuePage({ params }: Params) {
                   <li key={r.id}>
                     <Link
                       href={`/runs/${r.id}`}
-                      className="flex items-center gap-3 px-3 py-2 text-sm hover:bg-neutral-900"
+                      className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 text-sm hover:bg-neutral-900"
                     >
                       <span className="shrink-0 font-mono text-xs text-neutral-500">{r.id.slice(0, 8)}</span>
-                      <span className="flex-1 truncate text-neutral-200">
+                      <span className="min-w-0 flex-1 truncate text-neutral-200">
                         attempt {r.attempt} · <Actor actor={r.agent} />
                         {r.runnerName ? ` on ${r.runnerName}` : ""}
                         {r.model ? ` · ${r.model}` : ""}
@@ -209,19 +219,13 @@ export default async function IssuePage({ params }: Params) {
 
         <aside className="space-y-4 text-sm" data-testid="issue-meta">
           <Field label="State">
-            <div className="flex items-center gap-2">
-              <span
-                className={`rounded px-2 py-0.5 text-xs ${STATE_STYLE[issue.state]}`}
-                data-testid="issue-state"
-              >
-                {stateLabel(issue.state)}
-              </span>
-              <StateSelect
-                key={issue.state}
-                state={issue.state}
-                action={setIssueStateAction.bind(null, issue.ref)}
-              />
-            </div>
+            {/* The control that changes state lives in the sticky header above. */}
+            <span
+              className={`rounded px-2 py-0.5 text-xs ${STATE_STYLE[issue.state]}`}
+              data-testid="issue-state"
+            >
+              {stateLabel(issue.state)}
+            </span>
           </Field>
           <Field label="Priority">{PRIORITY_LABEL[issue.priority]}</Field>
           <Field label="Risk">
@@ -328,11 +332,11 @@ function IssueList({ issues }: { issues: { id: string; ref: string; title: strin
         <li key={i.id}>
           <Link
             href={`/issues/${i.ref}`}
-            className="flex items-center gap-3 px-3 py-2 text-sm hover:bg-neutral-900"
+            className="flex flex-col gap-1 px-3 py-2.5 text-sm hover:bg-neutral-900 sm:flex-row sm:items-center sm:gap-3 sm:py-2"
           >
-            <span className="w-16 shrink-0 font-mono text-xs text-neutral-500">{i.ref}</span>
-            <span className="flex-1 truncate text-neutral-200">{i.title}</span>
-            <span className={`rounded px-2 py-0.5 text-xs ${STATE_STYLE[i.state]}`}>
+            <span className="font-mono text-xs text-neutral-500 sm:w-16 sm:shrink-0">{i.ref}</span>
+            <span className="min-w-0 text-neutral-200 sm:flex-1 sm:truncate">{i.title}</span>
+            <span className={`self-start rounded px-2 py-0.5 text-xs sm:self-auto ${STATE_STYLE[i.state]}`}>
               {stateLabel(i.state)}
             </span>
           </Link>

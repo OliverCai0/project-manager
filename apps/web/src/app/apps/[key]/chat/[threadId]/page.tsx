@@ -71,13 +71,18 @@ export default async function ChatThreadPage({
   }));
 
   return (
-    <main className="mx-auto max-w-3xl px-6 py-10">
-      <div className="mb-2">
+    // Fixed to the device viewport height on mobile so the composer stays pinned at the bottom
+    // instead of scrolling off with the page; desktop keeps its normal document scroll.
+    <main className="mx-auto flex h-dvh max-w-3xl flex-col px-4 py-4 sm:h-auto sm:px-6 sm:py-10">
+      <div className="mb-2 shrink-0">
         <Link href={`/apps/${app.key}/chat`} className="text-sm text-neutral-400 hover:text-neutral-100">
           ← Chat
         </Link>
       </div>
-      <h1 className="mb-4 text-xl font-semibold text-neutral-100" data-testid="thread-title">
+      <h1
+        className="mb-4 shrink-0 truncate text-xl font-semibold text-neutral-100"
+        data-testid="thread-title"
+      >
         {thread.title ?? "Untitled thread"}
       </h1>
       <ChatPanel
