@@ -44,12 +44,14 @@ import {
 } from "./services/apps";
 import {
   claimChatThread,
+  confirmChatAction,
   createChatThread,
   createIssueFromDraft,
   getChatThread,
   listChatMessages,
   listChatThreads,
   postChatMessage,
+  rejectChatAction,
   setChatThreadActive,
 } from "./services/chat";
 import {
@@ -387,6 +389,16 @@ export function createApi(opts: CreateApiOptions) {
     const input = parse(ClaimChatThreadInput, await jsonBody(c));
     return c.json(await claimChatThread(opts.getDb(), input));
   });
+
+  // Owner confirmation of a proposed action (PM-56): the service itself re-checks `user:`
+  // and is idempotent under concurrent confirms — exactly one execution either way.
+  app.post("/chat/actions/:id/confirm", write, async (c) =>
+    c.json(await confirmChatAction(opts.getDb(), c.get("principal").id, c.req.param("id"))),
+  );
+
+  app.post("/chat/actions/:id/reject", write, async (c) =>
+    c.json(await rejectChatAction(opts.getDb(), c.get("principal").id, c.req.param("id"))),
+  );
 
   // ---- agent profiles & routing rules (PM-38) ----
   app.get("/profiles", read, async (c) => c.json({ profiles: await listAgentProfiles(opts.getDb()) }));

@@ -22,6 +22,7 @@ const userMessage = (id: number, content: string): ChatMessageDto => ({
   draft: null,
   draftStatus: null,
   draftIssueRef: null,
+  actions: [],
   createdBy: "user:owner",
   createdAt: "2026-12-25T00:00:01.000Z",
 });
@@ -44,12 +45,44 @@ const draftMessage = (over: Partial<ChatMessageDto> = {}): ChatMessageDto => ({
   draft,
   draftStatus: "proposed",
   draftIssueRef: null,
+  actions: [],
   createdBy: "agent:worker",
   createdAt: "2026-12-25T00:00:02.000Z",
   ...over,
 });
 
+const proposedAction = (over: Record<string, unknown> = {}) => ({
+  id: "aaaaaaaa-2222-4333-8444-555555555555",
+  threadId: thread().id,
+  messageId: 3,
+  action: { kind: "update_issue" as const, ref: "PM-7", fields: { priority: 1 } },
+  status: "proposed" as const,
+  resultRef: null,
+  resultSummary: null,
+  executedBy: null,
+  executedAt: null,
+  createdBy: "agent:chat",
+  createdAt: "2026-12-25T00:00:03.000Z",
+  updatedAt: "2026-12-25T00:00:03.000Z",
+  ...over,
+});
+
+const actionMessage = (over: Record<string, unknown> = {}): ChatMessageDto => ({
+  id: 3,
+  threadId: thread().id,
+  role: "assistant",
+  content: "PM-7 is low priority right now. Want me to bump it?",
+  draft: null,
+  draftStatus: null,
+  draftIssueRef: null,
+  actions: [proposedAction()],
+  createdBy: "agent:chat",
+  createdAt: "2026-12-25T00:00:03.000Z",
+  ...over,
+});
+
 const noop = async () => ({});
+const actionProps = { confirmChatAction: noop, rejectChatAction: noop };
 
 describe("ChatPanel", () => {
   it("shows a banner when no runner is online", () => {
@@ -61,6 +94,7 @@ describe("ChatPanel", () => {
         anyRunnerOnline={false}
         postMessage={noop}
         createIssueFromDraft={async () => ({})}
+        {...actionProps}
       />,
     );
     expect(html).toContain("No runner is online right now");
@@ -75,6 +109,7 @@ describe("ChatPanel", () => {
         anyRunnerOnline={true}
         postMessage={noop}
         createIssueFromDraft={async () => ({})}
+        {...actionProps}
       />,
     );
     expect(html).not.toContain("No runner is online right now");
@@ -89,6 +124,7 @@ describe("ChatPanel", () => {
         anyRunnerOnline={true}
         postMessage={noop}
         createIssueFromDraft={async () => ({})}
+        {...actionProps}
       />,
     );
     expect(html).toContain("Add dark mode toggle");
@@ -106,10 +142,69 @@ describe("ChatPanel", () => {
         anyRunnerOnline={true}
         postMessage={noop}
         createIssueFromDraft={async () => ({})}
+        {...actionProps}
       />,
     );
     expect(html).toContain("PM-99");
     expect(html).not.toContain("Create in PM");
+  });
+
+  it("renders a proposed action (PM-56) with Confirm/Reject, nothing executed yet", () => {
+    const html = renderToStaticMarkup(
+      <ChatPanel
+        appKey="PM"
+        initialThread={thread()}
+        initialMessages={[actionMessage()]}
+        anyRunnerOnline={true}
+        postMessage={noop}
+        createIssueFromDraft={async () => ({})}
+        {...actionProps}
+      />,
+    );
+    expect(html).toContain("Update PM-7");
+    expect(html).toContain("Confirm");
+    expect(html).toContain("Reject");
+    expect(html).not.toContain("Done");
+    expect(html).not.toContain("Rejected");
+  });
+
+  it("shows the result instead of Confirm/Reject once an action is executed", () => {
+    const html = renderToStaticMarkup(
+      <ChatPanel
+        appKey="PM"
+        initialThread={thread()}
+        initialMessages={[
+          actionMessage({
+            actions: [
+              proposedAction({ status: "executed", resultRef: "PM-7", resultSummary: "Updated PM-7" }),
+            ],
+          }),
+        ]}
+        anyRunnerOnline={true}
+        postMessage={noop}
+        createIssueFromDraft={async () => ({})}
+        {...actionProps}
+      />,
+    );
+    expect(html).toContain("Done");
+    expect(html).toContain("PM-7");
+    expect(html).not.toContain(">Confirm<");
+  });
+
+  it("shows Rejected once an action is rejected, with no further buttons", () => {
+    const html = renderToStaticMarkup(
+      <ChatPanel
+        appKey="PM"
+        initialThread={thread()}
+        initialMessages={[actionMessage({ actions: [proposedAction({ status: "rejected" })] })]}
+        anyRunnerOnline={true}
+        postMessage={noop}
+        createIssueFromDraft={async () => ({})}
+        {...actionProps}
+      />,
+    );
+    expect(html).toContain("Rejected");
+    expect(html).not.toContain(">Confirm<");
   });
 
   it("shows a thinking indicator while the thread is awaiting a reply", () => {
@@ -121,6 +216,7 @@ describe("ChatPanel", () => {
         anyRunnerOnline={true}
         postMessage={noop}
         createIssueFromDraft={async () => ({})}
+        {...actionProps}
       />,
     );
     expect(html).toContain("assistant is thinking");

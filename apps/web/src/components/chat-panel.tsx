@@ -4,6 +4,7 @@ import type { IssueDraft } from "@pm/shared";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import {
+  type ChatActionDto,
   type ChatMessageDto,
   type ChatThreadDto,
   chatStreamPath,
@@ -24,6 +25,8 @@ export function ChatPanel({
   anyRunnerOnline,
   postMessage,
   createIssueFromDraft,
+  confirmChatAction,
+  rejectChatAction,
 }: {
   appKey: string;
   initialThread: ChatThreadDto;
@@ -34,6 +37,12 @@ export function ChatPanel({
     threadId: string,
     messageId: number,
   ) => Promise<{ error?: string; issueRef?: string }>;
+  /** PM-56: nothing changes until this is called; the server executes it exactly once. */
+  confirmChatAction: (
+    actionId: string,
+  ) => Promise<{ error?: string; resultRef?: string | null; resultSummary?: string | null }>;
+  /** PM-56: leaves all data unchanged. */
+  rejectChatAction: (actionId: string) => Promise<{ error?: string }>;
 }) {
   const [thread, setThread] = useState(initialThread);
   const [messages, setMessages] = useState(initialMessages);
@@ -92,6 +101,16 @@ export function ChatPanel({
     );
   }
 
+  function handleActionSettled(messageId: number, actionId: string, patch: Partial<ChatActionDto>) {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === messageId
+          ? { ...m, actions: m.actions.map((a) => (a.id === actionId ? { ...a, ...patch } : a)) }
+          : m,
+      ),
+    );
+  }
+
   return (
     <div className="flex h-[70vh] flex-col" data-testid="chat-panel">
       {!anyRunnerOnline ? (
@@ -113,8 +132,11 @@ export function ChatPanel({
             appKey={appKey}
             message={m}
             createIssueFromDraft={createIssueFromDraft}
+            confirmChatAction={confirmChatAction}
+            rejectChatAction={rejectChatAction}
             threadId={thread.id}
             onDraftCreated={handleDraftCreated}
+            onActionSettled={handleActionSettled}
           />
         ))}
         {thread.status === "awaiting_reply" ? (
@@ -172,7 +194,10 @@ function ChatMessageView({
   message,
   threadId,
   createIssueFromDraft,
+  confirmChatAction,
+  rejectChatAction,
   onDraftCreated,
+  onActionSettled,
 }: {
   appKey: string;
   message: ChatMessageDto;
@@ -181,7 +206,12 @@ function ChatMessageView({
     threadId: string,
     messageId: number,
   ) => Promise<{ error?: string; issueRef?: string }>;
+  confirmChatAction: (
+    actionId: string,
+  ) => Promise<{ error?: string; resultRef?: string | null; resultSummary?: string | null }>;
+  rejectChatAction: (actionId: string) => Promise<{ error?: string }>;
   onDraftCreated: (messageId: number, issueRef: string) => void;
+  onActionSettled: (messageId: number, actionId: string, patch: Partial<ChatActionDto>) => void;
 }) {
   const isAssistant = message.role === "assistant";
   return (
@@ -207,6 +237,134 @@ function ChatMessageView({
           createIssueFromDraft={createIssueFromDraft}
           onCreated={onDraftCreated}
         />
+      ) : null}
+      {message.actions.map((action) => (
+        <ActionCard
+          key={action.id}
+          messageId={message.id}
+          action={action}
+          confirmChatAction={confirmChatAction}
+          rejectChatAction={rejectChatAction}
+          onSettled={onActionSettled}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** Human-readable title + detail for a proposed action (PM-56), by kind. */
+function describeAction(action: ChatActionDto["action"]): { title: string; detail: string | null } {
+  switch (action.kind) {
+    case "update_issue": {
+      const fields = Object.entries(action.fields)
+        .map(([k, v]) => `${k}: ${JSON.stringify(v)}`)
+        .join(", ");
+      return { title: `Update ${action.ref}`, detail: fields || null };
+    }
+    case "add_comment":
+      return { title: `Comment on ${action.ref}`, detail: action.body };
+    case "create_issue":
+      return { title: `Create issue: ${action.draft.title}`, detail: action.draft.description };
+    case "reset_attempts":
+      return { title: `Reset attempts on ${action.ref}`, detail: null };
+    case "set_runner_pause":
+      return {
+        title: action.paused ? "Pause runners" : "Resume runners",
+        detail: action.reason ?? null,
+      };
+  }
+}
+
+function ActionCard({
+  messageId,
+  action,
+  confirmChatAction,
+  rejectChatAction,
+  onSettled,
+}: {
+  messageId: number;
+  action: ChatActionDto;
+  confirmChatAction: (
+    actionId: string,
+  ) => Promise<{ error?: string; resultRef?: string | null; resultSummary?: string | null }>;
+  rejectChatAction: (actionId: string) => Promise<{ error?: string }>;
+  onSettled: (messageId: number, actionId: string, patch: Partial<ChatActionDto>) => void;
+}) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { title, detail } = describeAction(action.action);
+
+  async function onConfirm() {
+    setPending(true);
+    setError(null);
+    const result = await confirmChatAction(action.id);
+    setPending(false);
+    if (result.error) setError(result.error);
+    else {
+      onSettled(messageId, action.id, {
+        status: "executed",
+        resultRef: result.resultRef ?? null,
+        resultSummary: result.resultSummary ?? null,
+      });
+    }
+  }
+
+  async function onReject() {
+    setPending(true);
+    setError(null);
+    const result = await rejectChatAction(action.id);
+    setPending(false);
+    if (result.error) setError(result.error);
+    else onSettled(messageId, action.id, { status: "rejected" });
+  }
+
+  return (
+    <div className="mt-3 rounded-md border border-neutral-700 bg-neutral-950 p-3" data-testid="action-card">
+      <h3 className="font-medium text-neutral-100" data-testid="action-title">
+        {title}
+      </h3>
+      {detail ? <p className="mt-1 whitespace-pre-wrap text-neutral-400">{detail}</p> : null}
+
+      {action.status === "executed" ? (
+        <p className="mt-2 text-sm text-emerald-300" data-testid="action-executed">
+          Done{action.resultRef ? ` — ` : ""}
+          {action.resultRef ? (
+            <Link href={`/issues/${action.resultRef}`} className="underline">
+              {action.resultRef}
+            </Link>
+          ) : null}
+          {action.resultSummary ? `: ${action.resultSummary}` : ""}
+        </p>
+      ) : action.status === "rejected" ? (
+        <p className="mt-2 text-sm text-neutral-500" data-testid="action-rejected">
+          Rejected
+        </p>
+      ) : (
+        <div className="mt-2 flex gap-2">
+          <button
+            type="button"
+            onClick={() => void onConfirm()}
+            disabled={pending}
+            className="rounded-md bg-emerald-800 px-3 py-1.5 text-sm text-emerald-50 hover:bg-emerald-700 disabled:opacity-50"
+            data-testid="confirm-action-button"
+          >
+            {pending ? "Working…" : "Confirm"}
+          </button>
+          <button
+            type="button"
+            onClick={() => void onReject()}
+            disabled={pending}
+            className="rounded-md border border-neutral-700 px-3 py-1.5 text-sm text-neutral-300 hover:bg-neutral-900 disabled:opacity-50"
+            data-testid="reject-action-button"
+          >
+            Reject
+          </button>
+        </div>
+      )}
+      {error ? (
+        <p className="mt-1 text-xs text-red-400" role="alert">
+          {error}
+        </p>
       ) : null}
     </div>
   );

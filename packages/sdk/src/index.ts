@@ -1,4 +1,5 @@
 import type {
+  ChatActionStatus,
   ChatMessageRole,
   ChatThreadStatus,
   CreateAppInput,
@@ -7,6 +8,7 @@ import type {
   DraftStatus,
   IssueDraft,
   IssueState,
+  ProposedAction,
   ResolvedAgentProfile,
   RiskLevel,
   TrustLevel,
@@ -14,7 +16,7 @@ import type {
   UpdateIssueInput,
 } from "@pm/shared";
 
-export type { IssueDraft, ResolvedAgentProfile } from "@pm/shared";
+export type { IssueDraft, ProposedAction, ResolvedAgentProfile } from "@pm/shared";
 
 /** Wire types (dates are ISO strings over JSON). */
 export interface App {
@@ -95,8 +97,25 @@ export interface ChatMessage {
   draft: IssueDraft | null;
   draftStatus: DraftStatus | null;
   draftIssueRef: string | null;
+  /** Structured changes proposed on this message (PM-56), each confirmed/rejected independently. */
+  actions: ChatAction[];
   createdBy: string;
   createdAt: string;
+}
+
+export interface ChatAction {
+  id: string;
+  threadId: string;
+  messageId: number;
+  action: ProposedAction;
+  status: ChatActionStatus;
+  resultRef: string | null;
+  resultSummary: string | null;
+  executedBy: string | null;
+  executedAt: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ActivityEntry {
@@ -374,7 +393,10 @@ export class PmClient {
       )
     ).messages;
   }
-  postChatMessage(threadId: string, input: { role: ChatMessageRole; content: string; draft?: IssueDraft }) {
+  postChatMessage(
+    threadId: string,
+    input: { role: ChatMessageRole; content: string; draft?: IssueDraft; actions?: ProposedAction[] },
+  ) {
     return this.req<ChatMessage>("POST", `/chat/threads/${encodeURIComponent(threadId)}/messages`, input);
   }
   createIssueFromDraft(threadId: string, messageId: number) {
@@ -391,6 +413,18 @@ export class PmClient {
       "/chat/threads/claim",
       input,
     );
+  }
+  /** Owner confirmation of a proposed action (PM-56); executes exactly once. */
+  confirmChatAction(actionId: string) {
+    return this.req<{ action: ChatAction; alreadyExecuted: boolean }>(
+      "POST",
+      `/chat/actions/${encodeURIComponent(actionId)}/confirm`,
+      {},
+    );
+  }
+  /** Owner rejection of a proposed action (PM-56); leaves data unchanged. */
+  rejectChatAction(actionId: string) {
+    return this.req<ChatAction>("POST", `/chat/actions/${encodeURIComponent(actionId)}/reject`, {});
   }
 
   // activity

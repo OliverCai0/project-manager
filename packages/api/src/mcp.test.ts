@@ -324,6 +324,64 @@ describe("MCP document tools", () => {
   });
 });
 
+describe("PM-56: read-only chat token", () => {
+  beforeAll(async () => {
+    const t = generateToken();
+    await db.insert(apiTokens).values({
+      name: "chat",
+      principal: "agent:chat",
+      tokenHash: t.hash,
+      prefix: t.prefix,
+      scopes: ["read"],
+    });
+    tokens.chat = t.token;
+  });
+
+  it("can use every read-only tool, including the PM-56 runs/runners/pause additions", async () => {
+    const client = await connect(tokens.chat as string);
+    expect((await callJson(client, "whoami")).id).toBe("agent:chat");
+    await callJson(client, "list_issues", { appKey: "MCP" });
+    await callJson(client, "list_runs", {});
+    await callJson(client, "list_runners");
+    expect(await callJson(client, "get_pause_state")).toMatchObject({ paused: false });
+    await client.close();
+  });
+
+  it("a write attempt with the read-only chat token gets a forbidden tool result", async () => {
+    const client = await connect(tokens.chat as string);
+    const res = await client.callTool({
+      name: "create_issue",
+      arguments: { appKey: "MCP", title: "should never exist" },
+    });
+    expect(res.isError).toBe(true);
+    expect((res.content as { text: string }[])[0]?.text).toContain("forbidden");
+    const res2 = await client.callTool({
+      name: "update_issue",
+      arguments: { ref: "MCP-1", title: "renamed" },
+    });
+    expect(res2.isError).toBe(true);
+    expect((res2.content as { text: string }[])[0]?.text).toContain("forbidden");
+    await client.close();
+  });
+
+  it("a write attempt with the read-only chat token over REST gets 403", async () => {
+    const res = await api.request("/api/v1/apps/MCP/issues", {
+      method: "POST",
+      headers: { authorization: `Bearer ${tokens.chat}`, "content-type": "application/json" },
+      body: JSON.stringify({ title: "should never exist" }),
+    });
+    expect(res.status).toBe(403);
+    const confirmRes = await api.request(
+      "/api/v1/chat/actions/00000000-0000-0000-0000-000000000000/confirm",
+      {
+        method: "POST",
+        headers: { authorization: `Bearer ${tokens.chat}` },
+      },
+    );
+    expect(confirmRes.status).toBe(403);
+  });
+});
+
 describe("REST ready endpoint", () => {
   it("matches next_issues", async () => {
     const res = await api.request("/api/v1/apps/MCP/issues/ready", {

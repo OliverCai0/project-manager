@@ -50,6 +50,13 @@
       "when": 1798243587916,
       "tag": "0006_alerts",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798244912143,
+      "tag": "0007_chat_actions",
+      "breakpoints": true
     }
   ]
 }

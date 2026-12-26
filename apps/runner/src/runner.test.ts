@@ -36,6 +36,7 @@ const config = (over: Partial<RunnerConfig> = {}): RunnerConfig => ({
   ollamaUrl: "",
   chatPollActiveMs: 1500,
   chatPollIdleMs: 20_000,
+  chatMcpToken: "",
   ...over,
 });
 

@@ -1,5 +1,6 @@
 import {
   ALERT_STATUSES,
+  CHAT_ACTION_STATUSES,
   CHAT_MESSAGE_ROLES,
   CHAT_THREAD_STATUSES,
   DOC_KINDS,
@@ -7,12 +8,14 @@ import {
   DRAFT_STATUSES,
   ISSUE_STATES,
   type IssueDraft,
+  type ProposedAction,
   RISK_LEVELS,
   RUN_STATUSES,
   TRUST_LEVELS,
 } from "@pm/shared";
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   bigserial,
   boolean,
   foreignKey,
@@ -37,6 +40,7 @@ export const docStatus = pgEnum("doc_status", DOC_STATUSES);
 export const chatThreadStatus = pgEnum("chat_thread_status", CHAT_THREAD_STATUSES);
 export const chatMessageRole = pgEnum("chat_message_role", CHAT_MESSAGE_ROLES);
 export const chatDraftStatus = pgEnum("chat_draft_status", DRAFT_STATUSES);
+export const chatActionStatus = pgEnum("chat_action_status", CHAT_ACTION_STATUSES);
 
 const timestamps = {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -353,6 +357,38 @@ export const chatMessages = pgTable(
   (t) => [index("chat_messages_thread_idx").on(t.threadId, t.id)],
 );
 
+/**
+ * A structured change (PM-56) the chat assistant proposed on an assistant message. The owner
+ * confirms or rejects it; confirming executes it once via the same services as everywhere else,
+ * attributed to the confirming `user:<login>`.
+ */
+export const chatActions = pgTable(
+  "chat_actions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    threadId: uuid("thread_id")
+      .notNull()
+      .references(() => chatThreads.id, { onDelete: "cascade" }),
+    messageId: bigint("message_id", { mode: "number" })
+      .notNull()
+      .references(() => chatMessages.id, { onDelete: "cascade" }),
+    action: jsonb("action").$type<ProposedAction>().notNull(),
+    status: chatActionStatus("status").notNull().default("proposed"),
+    /** Set once executed: the issue ref the change applied to, or similar, for display. */
+    resultRef: text("result_ref"),
+    resultSummary: text("result_summary"),
+    /** Principal (always `user:<login>`) that confirmed or rejected this. */
+    executedBy: text("executed_by"),
+    executedAt: timestamp("executed_at", { withTimezone: true }),
+    createdBy: text("created_by").notNull(),
+    ...timestamps,
+  },
+  (t) => [
+    index("chat_actions_thread_idx").on(t.threadId, t.id),
+    index("chat_actions_message_idx").on(t.messageId),
+  ],
+);
+
 /** Global key/value settings (e.g. "runners.paused"). */
 export const settings = pgTable("settings", {
   key: text("key").primaryKey(),
@@ -375,6 +411,7 @@ export type Document = typeof documents.$inferSelect;
 export type DocumentRevision = typeof documentRevisions.$inferSelect;
 export type ChatThread = typeof chatThreads.$inferSelect;
 export type ChatMessage = typeof chatMessages.$inferSelect;
+export type ChatAction = typeof chatActions.$inferSelect;
 
 export const alertStatus = pgEnum("alert_status", ALERT_STATUSES);
 
