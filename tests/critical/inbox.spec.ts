@@ -27,7 +27,7 @@ async function seedProposal(ref: string, body: string): Promise<string> {
       [thread[0].id],
     );
     const { rows: action } = await client.query(
-      "insert into chat_actions (thread_id, message_id, action) values ($1, $2, $3) returning id",
+      "insert into chat_actions (thread_id, message_id, action, created_by) values ($1, $2, $3, 'runner:e2e') returning id",
       [thread[0].id, msg[0].id, JSON.stringify({ kind: "add_comment", ref, body })],
     );
     return action[0].id as string;
