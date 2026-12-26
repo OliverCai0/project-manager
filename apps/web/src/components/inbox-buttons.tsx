@@ -15,7 +15,7 @@ export function InboxButton({
   tone = "neutral",
 }: {
   label: string;
-  run: () => Promise<Result | undefined | void>;
+  run: () => Promise<Result | undefined>;
   tone?: "neutral" | "good" | "bad";
 }) {
   const router = useRouter();
