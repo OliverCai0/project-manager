@@ -6,9 +6,12 @@ import { PmClient } from "@pm/sdk";
 import { runChatPollLoop } from "./chat-poll";
 import { loadConfig, validateConfig } from "./config";
 import { runDirectorLoop, runDirectorOnce } from "./director";
+import { claudeResolveConflicts } from "./executors/claude-conflict";
 import { noopExecutor } from "./executors/noop";
 import { planNextIssuesViaClaudeMcp } from "./llm/director-plan";
 import { DEFAULT_LOCAL_MODEL_CONFIG } from "./llm/local";
+import { keepPrsOnce, runPrKeeperLoop } from "./pr-keeper";
+import { ghCliKeeperClient } from "./pr-keeper-clients";
 import { countOpenAgentPrs, ghCliGitHubClient, vercelRestClient } from "./preview-clients";
 import { openAgentPrGate, runPreviewSweepLoop, sweepPreviews } from "./preview-sweep";
 import { runRunner } from "./runner";
@@ -82,6 +85,29 @@ async function main() {
       signal: controller.signal,
       log,
       sweep: () => sweepPreviews({ vercel, github, log }),
+    });
+  }
+
+  // PR keeper (PM-62): between coding runs, keep every open agent PR mergeable — update stale
+  // branches, resolve conflicts, and auto-merge eligible ones (same gate as PM-25).
+  if (config.prKeeperIntervalMs > 0) {
+    const attempts = new Map<string, number>();
+    log.info("pr keeper enabled", { intervalMs: config.prKeeperIntervalMs });
+    void runPrKeeperLoop({
+      intervalMs: config.prKeeperIntervalMs,
+      signal: controller.signal,
+      log,
+      tick: () =>
+        keepPrsOnce({
+          github: ghCliKeeperClient(repoDir),
+          api,
+          log,
+          repo: repoDir,
+          workRoot: config.workRoot,
+          attempts,
+          resolveConflicts: (opts) => claudeResolveConflicts({ ...opts, log }),
+          signal: controller.signal,
+        }),
     });
   }
 

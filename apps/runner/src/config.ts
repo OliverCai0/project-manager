@@ -34,6 +34,11 @@ export interface RunnerConfig {
   maxOpenPrs: number;
   /** How often to sweep stale Vercel preview deployments (PM-45). 0 disables the sweep. */
   previewSweepIntervalMs: number;
+  /**
+   * How often the PR keeper (PM-62) revisits open agent PRs to update stale branches, resolve
+   * conflicts and auto-merge eligible ones between coding runs. 0 disables it.
+   */
+  prKeeperIntervalMs: number;
   /** Vercel project whose previews are swept. Empty disables the sweep. */
   vercelProject: string;
   /** Vercel team id/slug, if the project lives in a team scope. */
@@ -79,7 +84,7 @@ function readSecretFile(path: string): string {
  *   PM_RUNNER_NAME, PM_APP_KEYS (comma list), PM_REPOS ("PM=/path/to/repo,OTHER=/path"),
  *   PM_WORK_ROOT, PM_MAX_CONCURRENT, PM_POLL_INTERVAL_MS, PM_AGENT, PM_EXECUTOR, PM_AUTO_MERGE,
  *   PM_MAX_OPEN_PRS, PM_PREVIEW_SWEEP_INTERVAL_MS, PM_VERCEL_PROJECT, PM_VERCEL_TEAM,
- *   PM_SELF_UPDATE_INTERVAL_MS,
+ *   PM_SELF_UPDATE_INTERVAL_MS, PM_PR_KEEPER_INTERVAL_MS,
  *   PM_CHAT_ENABLED, PM_OLLAMA_URL, PM_CHAT_POLL_ACTIVE_MS, PM_CHAT_POLL_IDLE_MS,
  *   PM_CHAT_MCP_TOKEN or PM_CHAT_MCP_TOKEN_FILE (default ~/.config/project-manager/chat-mcp.token),
  *   PM_DIRECTOR_INTERVAL_MS, PM_DIRECTOR_MAX_NEW_ISSUES, PM_DIRECTOR_EPIC_REF
@@ -123,6 +128,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     autoMerge: env.PM_AUTO_MERGE === "true",
     maxOpenPrs: Math.max(0, Number(env.PM_MAX_OPEN_PRS ?? 4) || 0),
     previewSweepIntervalMs: Math.max(0, Number(env.PM_PREVIEW_SWEEP_INTERVAL_MS ?? 15 * 60_000) || 0),
+    prKeeperIntervalMs: Math.max(0, Number(env.PM_PR_KEEPER_INTERVAL_MS ?? 10 * 60_000) || 0),
     vercelProject: env.PM_VERCEL_PROJECT ?? "project-manager",
     vercelTeam: env.PM_VERCEL_TEAM ?? "",
     selfUpdateIntervalMs: Math.max(0, Number(env.PM_SELF_UPDATE_INTERVAL_MS ?? 15 * 60_000) || 0),
