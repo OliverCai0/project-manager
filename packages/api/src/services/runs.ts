@@ -9,7 +9,18 @@
  *   (or `blocked` after MAX_RUN_ATTEMPTS) so work is never silently stuck.
  * - A global pause setting makes claims return nothing; heartbeats report it so runners stop.
  */
-import { apps, comments, type Db, issues, type Run, runEvents, runners, runs, settings } from "@pm/db";
+import {
+  apps,
+  comments,
+  type Db,
+  issues,
+  type Run,
+  runEvents,
+  runnerSamples,
+  runners,
+  runs,
+  settings,
+} from "@pm/db";
 import {
   type AppendRunEventsInput,
   type ClaimRunInput,
@@ -32,6 +43,10 @@ import { resolveProfileForIssue } from "./profiles";
 
 const PAUSE_KEY = "runners.paused";
 const leaseUntil = () => new Date(Date.now() + RUN_LEASE_SECONDS * 1000);
+/** Downsample `runner_samples` to at most one row per runner per minute (PM-36). */
+const SAMPLE_INTERVAL_MS = 60_000;
+/** Prune samples older than this on every heartbeat (PM-36). */
+const SAMPLE_RETENTION_MS = 7 * 24 * 60 * 60_000;
 /** After this many *consecutive* infra-classified cancellations an issue is blocked (PM-47). */
 const MAX_INFRA_CANCELS = Math.max(1, Number(process.env.PM_MAX_INFRA_CANCELS) || 5);
 
@@ -72,19 +87,54 @@ export async function runnerHeartbeat(db: Db, principal: string, input: RunnerHe
   if (existing && existing.principal !== principal) {
     throw new ApiError(403, "forbidden", `Runner ${input.name} belongs to ${existing.principal}`);
   }
+  const now = new Date();
+  const stats = input.stats;
   const values = {
     name: input.name,
     principal,
     hostname: input.hostname,
     version: input.version,
     capabilities: input.capabilities,
-    lastHeartbeatAt: new Date(),
+    lastHeartbeatAt: now,
+    availableMemoryBytes: stats?.availableMemoryBytes ?? null,
+    swapUsedBytes: stats?.swapUsedBytes ?? null,
+    loadAvg1: stats?.loadAvg?.[0] ?? null,
+    loadAvg5: stats?.loadAvg?.[1] ?? null,
+    loadAvg15: stats?.loadAvg?.[2] ?? null,
+    cpuCount: stats?.cpuCount ?? null,
+    activeRunsCount: stats?.activeRuns ?? null,
+    lastPreflightProblem: input.lastPreflightProblem ?? null,
   };
   const [runner] = await db
     .insert(runners)
     .values(values)
     .onConflictDoUpdate({ target: runners.name, set: values })
     .returning();
+  if (!runner) throw new Error("upsert failed");
+
+  if (stats) {
+    const [lastSample] = await db
+      .select({ createdAt: runnerSamples.createdAt })
+      .from(runnerSamples)
+      .where(eq(runnerSamples.runnerId, runner.id))
+      .orderBy(desc(runnerSamples.createdAt))
+      .limit(1);
+    if (!lastSample || now.getTime() - lastSample.createdAt.getTime() >= SAMPLE_INTERVAL_MS) {
+      await db.insert(runnerSamples).values({
+        runnerId: runner.id,
+        availableMemoryBytes: values.availableMemoryBytes,
+        swapUsedBytes: values.swapUsedBytes,
+        loadAvg1: values.loadAvg1,
+        cpuCount: values.cpuCount,
+        activeRuns: values.activeRunsCount,
+        createdAt: now,
+      });
+    }
+  }
+  await db
+    .delete(runnerSamples)
+    .where(lt(runnerSamples.createdAt, new Date(now.getTime() - SAMPLE_RETENTION_MS)));
+
   return { runner, ...(await getPauseState(db)) };
 }
 

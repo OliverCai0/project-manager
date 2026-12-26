@@ -1,7 +1,7 @@
-import { apiTokens, type Db, generateToken, runs } from "@pm/db";
+import { apiTokens, type Db, generateToken, runnerSamples, runners, runs } from "@pm/db";
 import { createTestDb } from "@pm/db/testing";
-import { eq, sql } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { asc, eq, sql } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Api, createApi } from "./app";
 
 let db: Db;
@@ -77,6 +77,69 @@ describe("runners", () => {
     const key = await newApp();
     const res = await call("POST", "/runs/claim", { runnerName: "ghost", appKeys: [key] });
     expect(res.status).toBe(409);
+  });
+});
+
+describe("runner resource stats (PM-36)", () => {
+  const stats = (n: number) => ({
+    availableMemoryBytes: n,
+    swapUsedBytes: 100,
+    loadAvg: [1, 2, 3],
+    cpuCount: 8,
+    activeRuns: 1,
+  });
+
+  it("stores the latest stats and preflight problem, returned by GET /runners", async () => {
+    expect(
+      (
+        await call("POST", "/runners/heartbeat", {
+          name: "stats-runner",
+          stats: stats(2_000_000_000),
+          lastPreflightProblem: "claude CLI not logged in",
+        })
+      ).status,
+    ).toBe(200);
+    const { body } = await call("GET", "/runners");
+    const r = body.runners.find((x: { name: string }) => x.name === "stats-runner");
+    expect(r).toMatchObject({
+      availableMemoryBytes: 2_000_000_000,
+      swapUsedBytes: 100,
+      loadAvg1: 1,
+      loadAvg5: 2,
+      loadAvg15: 3,
+      cpuCount: 8,
+      activeRunsCount: 1,
+      lastPreflightProblem: "claude CLI not logged in",
+    });
+  });
+
+  it("downsamples to at most one row per runner per minute and prunes rows older than 7 days", async () => {
+    const name = "samples-runner";
+    const base = new Date("2026-01-01T00:00:00Z");
+    vi.useFakeTimers();
+    vi.setSystemTime(base);
+    await call("POST", "/runners/heartbeat", { name, stats: stats(1) });
+    vi.setSystemTime(new Date(base.getTime() + 10_000)); // 10s later: same minute, no new sample
+    await call("POST", "/runners/heartbeat", { name, stats: stats(2) });
+    vi.setSystemTime(new Date(base.getTime() + 61_000)); // past the 1/min window: a new sample
+    await call("POST", "/runners/heartbeat", { name, stats: stats(3) });
+
+    const [runner] = await db.select({ id: runners.id }).from(runners).where(eq(runners.name, name));
+    if (!runner) throw new Error("runner not found");
+    const samples = await db
+      .select()
+      .from(runnerSamples)
+      .where(eq(runnerSamples.runnerId, runner.id))
+      .orderBy(asc(runnerSamples.createdAt));
+    expect(samples.map((s) => s.availableMemoryBytes)).toEqual([1, 3]);
+
+    // 8 days later, the next heartbeat prunes everything older than 7 days.
+    vi.setSystemTime(new Date(base.getTime() + 8 * 24 * 60 * 60_000));
+    await call("POST", "/runners/heartbeat", { name, stats: stats(4) });
+    const afterPrune = await db.select().from(runnerSamples).where(eq(runnerSamples.runnerId, runner.id));
+    expect(afterPrune.map((s) => s.availableMemoryBytes)).toEqual([4]);
+
+    vi.useRealTimers();
   });
 });
 

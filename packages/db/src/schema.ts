@@ -18,6 +18,7 @@ import {
   bigint,
   bigserial,
   boolean,
+  doublePrecision,
   foreignKey,
   index,
   integer,
@@ -177,9 +178,43 @@ export const runners = pgTable(
     version: text("version"),
     capabilities: text("capabilities").array().notNull().default(sql`'{}'::text[]`),
     lastHeartbeatAt: timestamp("last_heartbeat_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Latest resource snapshot reported by the runner (PM-36); null fields mean "not reported". */
+    availableMemoryBytes: bigint("available_memory_bytes", { mode: "number" }),
+    swapUsedBytes: bigint("swap_used_bytes", { mode: "number" }),
+    loadAvg1: doublePrecision("load_avg_1"),
+    loadAvg5: doublePrecision("load_avg_5"),
+    loadAvg15: doublePrecision("load_avg_15"),
+    cpuCount: integer("cpu_count"),
+    activeRunsCount: integer("active_runs_count"),
+    /** Reason the last preflight health check failed, or null when healthy or never run. */
+    lastPreflightProblem: text("last_preflight_problem"),
     ...timestamps,
   },
   (t) => [uniqueIndex("runners_name_uq").on(t.name)],
+);
+
+/**
+ * Compact per-minute history of a runner's resource snapshot (PM-36), so the UI can chart it.
+ * Downsampled to at most one row per runner per minute and pruned after 7 days.
+ */
+export const runnerSamples = pgTable(
+  "runner_samples",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    runnerId: uuid("runner_id")
+      .notNull()
+      .references(() => runners.id, { onDelete: "cascade" }),
+    availableMemoryBytes: bigint("available_memory_bytes", { mode: "number" }),
+    swapUsedBytes: bigint("swap_used_bytes", { mode: "number" }),
+    loadAvg1: doublePrecision("load_avg_1"),
+    cpuCount: integer("cpu_count"),
+    activeRuns: integer("active_runs"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("runner_samples_runner_idx").on(t.runnerId, t.createdAt),
+    index("runner_samples_created_idx").on(t.createdAt),
+  ],
 );
 
 /** Named execution profile (PM-38): which model, time limit and tool policy a run uses. */
@@ -405,6 +440,7 @@ export type Comment = typeof comments.$inferSelect;
 export type Activity = typeof activity.$inferSelect;
 export type ApiToken = typeof apiTokens.$inferSelect;
 export type Runner = typeof runners.$inferSelect;
+export type RunnerSample = typeof runnerSamples.$inferSelect;
 export type Run = typeof runs.$inferSelect;
 export type RunEvent = typeof runEvents.$inferSelect;
 export type Document = typeof documents.$inferSelect;
