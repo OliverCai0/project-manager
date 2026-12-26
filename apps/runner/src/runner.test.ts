@@ -40,6 +40,13 @@ const config = (over: Partial<RunnerConfig> = {}): RunnerConfig => ({
   ...over,
 });
 
+// Avoids spawning real vm_stat/sysctl (PM-36); tests that care about the payload override this.
+const fakeStats = async () => ({
+  availableMemoryBytes: 8 * 1024 ** 3,
+  loadAvg: [0, 0, 0] as [number, number, number],
+  cpuCount: 4,
+});
+
 const fakeRun = (id: string): Run =>
   ({ id, attempt: 1, status: "claimed", agent: "agent:worker" }) as unknown as Run;
 const fakeIssue = (ref: string): Issue => ({ ref, title: ref }) as unknown as Issue;
@@ -114,6 +121,7 @@ describe("runner loop (fake API)", () => {
       log: quiet,
       signal: new AbortController().signal,
       maxIterations: 3,
+      collectStats: fakeStats,
     });
     expect(stats.finished).toEqual({ succeeded: 1 });
     expect(api.finishRun).toHaveBeenCalledWith(
@@ -135,6 +143,7 @@ describe("runner loop (fake API)", () => {
       log: { ...quiet, warn: (m) => warnings.push(m) },
       signal: new AbortController().signal,
       maxIterations: 3,
+      collectStats: fakeStats,
       resourceCheck: async () => {
         const r = low ? "only 2.0 GB memory available" : null;
         low = false;
@@ -156,6 +165,7 @@ describe("runner loop (fake API)", () => {
       log: { ...quiet, warn: (m) => warnings.push(m) },
       signal: new AbortController().signal,
       maxIterations: 4,
+      collectStats: fakeStats,
       resourceCheck: async () => null,
       // backlog at the cap for two iterations, then a PR gets merged and it drains below it
       openPrCheck: async () =>
@@ -163,6 +173,86 @@ describe("runner loop (fake API)", () => {
     });
     expect(api.claimRun).toHaveBeenCalledTimes(2); // only after the backlog drained
     expect(warnings.filter((w) => w.includes("not claiming"))).toHaveLength(1); // not re-logged while unchanged
+  });
+
+  it("sends resource stats and active run count with every heartbeat (PM-36)", async () => {
+    let claimed = false;
+    const api = fakeApi({
+      claimRun: vi.fn(async () => {
+        if (claimed) return { run: null, issue: null, paused: false };
+        claimed = true;
+        return { run: fakeRun("r1"), issue: fakeIssue("T-1"), paused: false };
+      }) as never,
+    });
+    // Resolves well after the second heartbeat (pollIntervalMs: 5), so it's still "in flight" then.
+    const executor: Executor = () =>
+      new Promise((resolve) => setTimeout(() => resolve({ status: "succeeded" }), 50));
+    await runRunner({
+      config: config(),
+      api,
+      executor,
+      log: quiet,
+      signal: new AbortController().signal,
+      maxIterations: 2,
+      collectStats: async () => ({
+        availableMemoryBytes: 4 * 1024 ** 3,
+        swapUsedBytes: 512 * 1024 ** 2,
+        loadAvg: [1.1, 1.2, 1.3],
+        cpuCount: 8,
+      }),
+    });
+    expect(api.runnerHeartbeat).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        stats: {
+          availableMemoryBytes: 4 * 1024 ** 3,
+          swapUsedBytes: 512 * 1024 ** 2,
+          loadAvg: [1.1, 1.2, 1.3],
+          cpuCount: 8,
+          activeRuns: 0,
+        },
+        lastPreflightProblem: null,
+      }),
+    );
+    // The second heartbeat happens once a run is in flight.
+    expect(api.runnerHeartbeat).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ stats: expect.objectContaining({ activeRuns: 1 }) }),
+    );
+  });
+
+  it("reports the last preflight problem with the next heartbeat (PM-36)", async () => {
+    const api = fakeApi();
+    let preflightCalls = 0;
+    const executor = vi.fn() as unknown as Executor;
+    (executor as Executor & { preflight?: () => Promise<string | null> }).preflight = vi.fn(async () =>
+      ++preflightCalls === 1 ? "claude CLI not logged in" : null,
+    );
+    await runRunner({
+      config: config(),
+      api,
+      executor,
+      log: quiet,
+      signal: new AbortController().signal,
+      maxIterations: 3,
+      collectStats: fakeStats,
+      resourceCheck: async () => null,
+    });
+    // iteration 1: heartbeat sent before preflight runs, so it still reports null.
+    expect(api.runnerHeartbeat).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ lastPreflightProblem: null }),
+    );
+    // iteration 2: reports the preflight failure observed during iteration 1.
+    expect(api.runnerHeartbeat).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ lastPreflightProblem: "claude CLI not logged in" }),
+    );
+    // iteration 3: preflight recovered during iteration 2.
+    expect(api.runnerHeartbeat).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({ lastPreflightProblem: null }),
+    );
   });
 
   it("does not claim while paused", async () => {
@@ -176,6 +266,7 @@ describe("runner loop (fake API)", () => {
       log: quiet,
       signal: new AbortController().signal,
       maxIterations: 3,
+      collectStats: fakeStats,
     });
     expect(api.claimRun).not.toHaveBeenCalled();
   });
@@ -197,6 +288,7 @@ describe("runner loop (fake API)", () => {
       log: quiet,
       signal: new AbortController().signal,
       maxIterations: 5,
+      collectStats: fakeStats,
     });
     await vi.runAllTimersAsync();
     const stats = await done;
@@ -236,6 +328,7 @@ describe("runner loop (fake API)", () => {
       log: quiet,
       signal: new AbortController().signal,
       maxIterations: 1,
+      collectStats: fakeStats,
     });
     expect(sawAbort).toBe(true);
     expect(api.finishRun).toHaveBeenCalledWith("r2", expect.objectContaining({ status: "cancelled" }));
@@ -260,6 +353,7 @@ describe("runner loop (fake API)", () => {
       log: quiet,
       signal: new AbortController().signal,
       maxIterations: 2,
+      collectStats: fakeStats,
     });
     expect(stats.finished).toEqual({ failed: 1 });
     expect(api.finishRun).toHaveBeenCalledWith(
@@ -295,6 +389,7 @@ describe("runner loop (fake API)", () => {
       log: quiet,
       signal: new AbortController().signal,
       maxIterations: 40,
+      collectStats: fakeStats,
       infraBackoffMs: { base: 20, max: 100 },
       resourceCheck: async () => {
         resourceCheckTimestamps.push(Date.now());
@@ -334,6 +429,7 @@ describe("runner loop (fake API)", () => {
       log: quiet,
       signal: new AbortController().signal,
       maxIterations: 3,
+      collectStats: fakeStats,
       infraBackoffMs: { base: 20, max: 100 },
     });
     await vi.runAllTimersAsync();
@@ -369,6 +465,7 @@ describe("runner loop (fake API)", () => {
       log: quiet,
       signal: new AbortController().signal,
       maxIterations: 15,
+      collectStats: fakeStats,
       selfUpdate: async () => {
         checksWhileRunning.push(running);
         return false;
@@ -405,7 +502,14 @@ describe("runner loop (fake API)", () => {
         setTimeout(() => shutdown.abort(), 5);
         ctx.signal.addEventListener("abort", () => resolve({ status: "succeeded" }));
       });
-    const stats = await runRunner({ config: config(), api, executor, log: quiet, signal: shutdown.signal });
+    const stats = await runRunner({
+      config: config(),
+      api,
+      executor,
+      log: quiet,
+      signal: shutdown.signal,
+      collectStats: fakeStats,
+    });
     expect(stats.finished).toEqual({ cancelled: 1 });
     expect(api.finishRun).toHaveBeenCalledWith("r4", expect.objectContaining({ status: "cancelled" }));
   });
@@ -445,6 +549,7 @@ describe("runner loop against the real API (in-process)", () => {
       log: quiet,
       signal: new AbortController().signal,
       maxIterations: 2,
+      collectStats: fakeStats,
     });
 
     expect(stats.finished).toEqual({ succeeded: 1 });

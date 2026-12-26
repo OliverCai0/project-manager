@@ -4,7 +4,8 @@
  * several times per run — which pushed a 24 GB Mac 12 GB into swap and crashed Docker.
  */
 import { execFile } from "node:child_process";
-import { freemem } from "node:os";
+import { cpus, freemem, loadavg } from "node:os";
+import type { RunnerStats as RunnerResourceStats } from "@pm/sdk";
 
 /** Applied to every validation and agent subprocess. */
 export const RESOURCE_LIMIT_ENV = {
@@ -27,10 +28,15 @@ export function parseVmStatAvailable(out: string): number | null {
   return available * pageSize;
 }
 
+/** Guards against a hung or slow `vm_stat`/`sysctl` (ironically more likely exactly when swapping). */
+const EXEC_TIMEOUT_MS = 5000;
+
 export function availableMemoryBytes(): Promise<number> {
   if (process.platform !== "darwin") return Promise.resolve(freemem());
   return new Promise((resolve) => {
-    execFile("vm_stat", (err, stdout) => resolve((!err && parseVmStatAvailable(stdout)) || freemem()));
+    execFile("vm_stat", { timeout: EXEC_TIMEOUT_MS }, (err, stdout) =>
+      resolve((!err && parseVmStatAvailable(stdout)) || freemem()),
+    );
   });
 }
 
@@ -46,4 +52,44 @@ export async function memoryProblem(
   return available < minAvailableGb * GB
     ? `only ${(available / GB).toFixed(1)} GB memory available (< ${minAvailableGb} GB); waiting before claiming`
     : null;
+}
+
+/** Parse `sysctl vm.swapusage` output (e.g. "vm.swapusage: total = 2048.00M  used = 743.73M  free = ..."). */
+export function parseSwapUsedBytes(out: string): number | null {
+  const m = /used\s*=\s*([\d.]+)M/.exec(out);
+  if (!m?.[1]) return null;
+  return Math.round(Number(m[1]) * 1024 ** 2);
+}
+
+export function swapUsedBytes(): Promise<number | null> {
+  if (process.platform !== "darwin") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    execFile("sysctl", ["vm.swapusage"], { timeout: EXEC_TIMEOUT_MS }, (err, stdout) =>
+      resolve(err ? null : parseSwapUsedBytes(stdout)),
+    );
+  });
+}
+
+export interface ResourceMeasures {
+  availableMemoryBytes: () => Promise<number>;
+  swapUsedBytes: () => Promise<number | null>;
+  loadAvg: () => [number, number, number];
+  cpuCount: () => number;
+}
+
+/** Resource snapshot sent with every heartbeat (PM-36), minus `activeRuns` (added by the caller). */
+export async function collectResourceStats(
+  measures: Partial<ResourceMeasures> = {},
+): Promise<Omit<RunnerResourceStats, "activeRuns">> {
+  const measureMemory = measures.availableMemoryBytes ?? availableMemoryBytes;
+  const measureSwap = measures.swapUsedBytes ?? swapUsedBytes;
+  const getLoadAvg = measures.loadAvg ?? (() => loadavg() as [number, number, number]);
+  const getCpuCount = measures.cpuCount ?? (() => cpus().length);
+  const [available, swap] = await Promise.all([measureMemory(), measureSwap()]);
+  return {
+    availableMemoryBytes: available,
+    ...(swap !== null ? { swapUsedBytes: swap } : {}),
+    loadAvg: getLoadAvg(),
+    cpuCount: getCpuCount(),
+  };
 }

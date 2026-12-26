@@ -2,10 +2,11 @@
  * The runner main loop: heartbeat → (if not paused and has capacity) claim → supervise.
  * All API calls are wrapped with exponential backoff so outages never crash the daemon.
  */
+import type { RunnerStats as RunnerResourceStats } from "@pm/sdk";
 import { backoffDelay, sleep } from "./backoff";
 import type { RunnerConfig } from "./config";
 import { isInfraError } from "./outcome";
-import { memoryProblem } from "./resources";
+import { collectResourceStats, memoryProblem } from "./resources";
 import { superviseRun } from "./supervisor";
 import type { Executor, Logger, RunnerApi } from "./types";
 
@@ -26,6 +27,8 @@ export interface RunnerOptions {
   resourceCheck?: () => Promise<string | null>;
   /** Returns a reason not to claim when too many agent PRs are already open (PM-45), or null. */
   openPrCheck?: () => Promise<string | null>;
+  /** Resource snapshot sent with each heartbeat (PM-36). Defaults to the real OS stats. */
+  collectStats?: () => Promise<Omit<RunnerResourceStats, "activeRuns">>;
   /** Backoff range for consecutive infra cancellations (PM-46). Default 2min → 30min. */
   infraBackoffMs?: { base: number; max: number };
   /**
@@ -60,6 +63,8 @@ export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
   const infraBackoff = opts.infraBackoffMs ?? { base: INFRA_BACKOFF_BASE_MS, max: INFRA_BACKOFF_MAX_MS };
   let paused = false;
   let lastProblem: string | null = null;
+  /** Last outcome of `executor.preflight()` (PM-36); reported with the next heartbeat. */
+  let lastPreflightProblem: string | null = null;
   /** Set after an infra cancellation; claiming resumes (and re-checks memory, PM-31) once past it. */
   let infraBackoffUntil = 0;
 
@@ -90,11 +95,14 @@ export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
     }
 
     try {
+      const resourceStats = await (opts.collectStats ?? collectResourceStats)();
       const hb = await api.runnerHeartbeat({
         name: config.name,
         hostname: config.hostname,
         version: config.version,
         capabilities: [`executor:${config.executor}`, "os:darwin"],
+        stats: { ...resourceStats, activeRuns: inFlight.size },
+        lastPreflightProblem,
       });
       if (hb.paused !== paused) log.info(hb.paused ? "paused by owner" : "resumed", { reason: hb.reason });
       paused = hb.paused;
@@ -106,13 +114,19 @@ export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
         const infraBackoffRemaining = infraBackoffUntil - Date.now();
         // PM-31 guard: once the infra backoff window elapses, memory (and the other gates) is
         // re-checked before the next claim, exactly like any other iteration.
-        const problem =
+        const earlyProblem =
           (infraBackoffRemaining > 0
             ? `backing off ${Math.ceil(infraBackoffRemaining / 1000)}s after ${stats.consecutiveInfraCancels} consecutive infra cancellation(s)`
             : null) ??
           (await resourceCheck()) ??
-          (opts.openPrCheck ? await opts.openPrCheck() : null) ??
-          (opts.executor.preflight ? await opts.executor.preflight() : null);
+          (opts.openPrCheck ? await opts.openPrCheck() : null);
+        // Only run preflight (and update `lastPreflightProblem`) when nothing earlier already
+        // found a problem; stale (last known) otherwise so the heartbeat reports the last real
+        // preflight outcome rather than flipping to null whenever an earlier check short-circuits it.
+        const preflightRan =
+          earlyProblem === null && opts.executor.preflight ? await opts.executor.preflight() : undefined;
+        if (preflightRan !== undefined) lastPreflightProblem = preflightRan;
+        const problem = earlyProblem ?? preflightRan ?? null;
         if (problem) {
           healthy = false;
           if (problem !== lastProblem) log.warn("not claiming new work", { problem });

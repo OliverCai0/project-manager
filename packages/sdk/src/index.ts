@@ -11,12 +11,18 @@ import type {
   ProposedAction,
   ResolvedAgentProfile,
   RiskLevel,
+  RunnerStatsInput as RunnerStats,
   TrustLevel,
   UpdateAppInput,
   UpdateIssueInput,
 } from "@pm/shared";
 
-export type { IssueDraft, ProposedAction, ResolvedAgentProfile } from "@pm/shared";
+export type {
+  IssueDraft,
+  ProposedAction,
+  ResolvedAgentProfile,
+  RunnerStatsInput as RunnerStats,
+} from "@pm/shared";
 
 /** Wire types (dates are ISO strings over JSON). */
 export interface App {
@@ -309,7 +315,14 @@ export class PmClient {
   }
 
   // runners & runs
-  runnerHeartbeat(input: { name: string; hostname?: string; capabilities?: string[]; version?: string }) {
+  runnerHeartbeat(input: {
+    name: string;
+    hostname?: string;
+    capabilities?: string[];
+    version?: string;
+    stats?: RunnerStats;
+    lastPreflightProblem?: string | null;
+  }) {
     return this.req<{ runner: unknown; paused: boolean; reason?: string }>(
       "POST",
       "/runners/heartbeat",

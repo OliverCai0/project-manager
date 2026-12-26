@@ -219,11 +219,26 @@ export const RunnerName = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]{0,62}$/, "lowercase letters, digits and dashes");
 
+/** Resource snapshot a runner reports with each heartbeat (PM-36); stored latest-only plus a sampled history. */
+export const RunnerStatsInput = z.object({
+  availableMemoryBytes: z.number().int().min(0).optional(),
+  swapUsedBytes: z.number().int().min(0).optional(),
+  /** [1, 5, 15]-minute load averages, as from `os.loadavg()`. */
+  loadAvg: z.tuple([z.number(), z.number(), z.number()]).optional(),
+  cpuCount: z.number().int().min(0).optional(),
+  /** Runs this runner currently has in flight. */
+  activeRuns: z.number().int().min(0).optional(),
+});
+export type RunnerStatsInput = z.infer<typeof RunnerStatsInput>;
+
 export const RunnerHeartbeatInput = z.object({
   name: RunnerName,
   hostname: z.string().max(255).optional(),
   capabilities: z.array(z.string().max(50)).max(50).default([]),
   version: z.string().max(50).optional(),
+  stats: RunnerStatsInput.optional(),
+  /** Reason the last preflight health check failed (e.g. CLI not logged in), or null if healthy. */
+  lastPreflightProblem: z.string().max(2000).nullable().optional(),
 });
 export type RunnerHeartbeatInput = z.infer<typeof RunnerHeartbeatInput>;
 
