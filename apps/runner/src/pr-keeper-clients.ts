@@ -6,7 +6,7 @@
 import type { KeeperGitHubClient, KeeperPr } from "./pr-keeper";
 import { exec, run } from "./workspace/exec";
 
-interface GhPrListRow {
+export interface GhPrListRow {
   number: number;
   url: string;
   headRefName: string;
@@ -16,7 +16,23 @@ interface GhPrListRow {
   mergeStateStatus: string;
   reviewDecision: string | null;
   labels: { name: string }[];
-  comments: { body: string }[];
+  comments: { body: string; author?: { login?: string } | null }[];
+  isCrossRepository?: boolean;
+  headRepositoryOwner?: { login?: string } | null;
+}
+
+/**
+ * Security filter (PM-62 review). The repo is public:
+ *  - anyone can open a PR from a fork whose branch happens to be named `agent/...` — the keeper
+ *    must never check out, install, run an agent on, or merge code it didn't push itself, so only
+ *    same-repo PRs count;
+ *  - anyone can comment "Reviewer verdict: APPROVED" — only verdict comments authored by the
+ *    runner's own GitHub identity (the `gh` login it posts reviews with) are trusted.
+ */
+export function selectAgentPrRows(rows: GhPrListRow[], viewerLogin: string): GhPrListRow[] {
+  return rows
+    .filter((r) => r.headRefName.startsWith("agent/") && r.isCrossRepository === false)
+    .map((r) => ({ ...r, comments: r.comments.filter((c) => c.author?.login === viewerLogin) }));
 }
 
 async function checksState(dir: string, number: number): Promise<KeeperPr["checksState"]> {
@@ -36,6 +52,12 @@ async function checksState(dir: string, number: number): Promise<KeeperPr["check
 }
 
 export function ghCliKeeperClient(dir: string): KeeperGitHubClient {
+  let viewer: string | null = null;
+  const viewerLogin = async () => {
+    viewer ??= (await run("gh", ["api", "user", "--jq", ".login"], dir)).trim();
+    if (!viewer) throw new Error("could not determine the gh login");
+    return viewer;
+  };
   return {
     async listOpenAgentPrs(): Promise<KeeperPr[]> {
       const out = await run(
@@ -48,12 +70,12 @@ export function ghCliKeeperClient(dir: string): KeeperGitHubClient {
           "--limit",
           "200",
           "--json",
-          "number,url,headRefName,headRefOid,baseRefName,mergeable,mergeStateStatus,reviewDecision,labels,comments",
+          "number,url,headRefName,headRefOid,baseRefName,mergeable,mergeStateStatus,reviewDecision,labels,comments,isCrossRepository",
         ],
         dir,
       );
       const rows = JSON.parse(out || "[]") as GhPrListRow[];
-      const agentPrs = rows.filter((r) => r.headRefName.startsWith("agent/"));
+      const agentPrs = selectAgentPrRows(rows, await viewerLogin());
       const prs: KeeperPr[] = [];
       for (const r of agentPrs) {
         prs.push({
