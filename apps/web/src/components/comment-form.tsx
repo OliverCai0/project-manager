@@ -35,7 +35,7 @@ export function CommentForm({ action }: { action: (prev: FormState, fd: FormData
       <button
         type="submit"
         disabled={pending}
-        className="rounded-md bg-neutral-800 px-3 py-1.5 text-sm text-neutral-100 hover:bg-neutral-700 disabled:opacity-50"
+        className="min-h-11 rounded-md bg-neutral-800 px-3 py-1.5 text-sm text-neutral-100 hover:bg-neutral-700 disabled:opacity-50 sm:min-h-0"
       >
         {pending ? "Posting…" : "Comment"}
       </button>

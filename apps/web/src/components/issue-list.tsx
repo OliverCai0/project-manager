@@ -8,15 +8,18 @@ export function IssueList({ issues, filtered }: { issues: IssueDto[]; filtered: 
     <ul className="divide-y divide-neutral-800 rounded-lg border border-neutral-800">
       {issues.map((issue) => (
         <li key={issue.id}>
+          {/* Stacked card below sm (readable on a phone); original single-row layout at sm+. */}
           <Link
             href={`/issues/${issue.ref}`}
             data-testid="issue-row"
-            className="flex items-center gap-3 px-4 py-2.5 text-sm hover:bg-neutral-900"
+            className="flex flex-col gap-1 px-4 py-3 text-sm hover:bg-neutral-900 sm:flex-row sm:items-center sm:gap-3 sm:py-2.5"
           >
-            <span className="w-16 shrink-0 font-mono text-xs text-neutral-500">{issue.ref}</span>
-            <span className="flex-1 truncate text-neutral-200">{issue.title}</span>
-            <span className="w-16 text-xs text-neutral-500">{PRIORITY_LABEL[issue.priority]}</span>
-            <span className={`rounded px-2 py-0.5 text-xs ${STATE_STYLE[issue.state]}`}>
+            <span className="font-mono text-xs text-neutral-500 sm:w-16 sm:shrink-0">{issue.ref}</span>
+            <span className="min-w-0 text-neutral-200 sm:flex-1 sm:truncate">{issue.title}</span>
+            <span className="text-xs text-neutral-500 sm:w-16">{PRIORITY_LABEL[issue.priority]}</span>
+            <span
+              className={`self-start rounded px-2 py-0.5 text-xs sm:self-auto ${STATE_STYLE[issue.state]}`}
+            >
               {stateLabel(issue.state)}
             </span>
           </Link>

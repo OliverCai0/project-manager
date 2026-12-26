@@ -16,8 +16,8 @@ export default async function RunnersPage() {
   const [pause, runnerList] = await Promise.all([getPauseState(db), listRunners(db)]);
 
   return (
-    <main className="mx-auto max-w-5xl px-6 py-10">
-      <header className="mb-8 flex items-center gap-3">
+    <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-10">
+      <header className="mb-6 flex flex-wrap items-center gap-3 sm:mb-8">
         <Link href="/" className="text-sm text-neutral-500 hover:text-neutral-200">
           ← Issues
         </Link>
@@ -43,19 +43,19 @@ export default async function RunnersPage() {
               : "Runners can claim new work. Pausing stops all new claims immediately."}
           </p>
         </div>
-        <form action={setPauseAction} className="flex items-center gap-2">
+        <form action={setPauseAction} className="flex flex-wrap items-center gap-2">
           <input type="hidden" name="paused" value={pause.paused ? "false" : "true"} />
           {pause.paused ? null : (
             <input
               name="reason"
               placeholder="Reason (optional)"
               maxLength={500}
-              className="rounded-md border border-neutral-800 bg-neutral-950 px-2.5 py-1 text-xs text-neutral-200 placeholder:text-neutral-600"
+              className="min-w-0 flex-1 rounded-md border border-neutral-800 bg-neutral-950 px-2.5 py-1 text-xs text-neutral-200 placeholder:text-neutral-600"
             />
           )}
           <button
             type="submit"
-            className={`rounded-md border px-2.5 py-1 text-xs ${
+            className={`min-h-11 rounded-md border px-2.5 py-1 text-xs sm:min-h-0 ${
               pause.paused
                 ? "border-emerald-900 text-emerald-300 hover:bg-emerald-950"
                 : "border-red-900 text-red-300 hover:bg-red-950"

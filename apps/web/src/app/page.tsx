@@ -25,29 +25,32 @@ export default async function Home({
   const issuesByApp = await Promise.all(apps.map((a) => listIssuesSafe(db, a.key, filters)));
 
   return (
-    <main className="mx-auto max-w-5xl px-6 py-10">
-      <header className="mb-8 flex items-center justify-between">
+    <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-10">
+      <header className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-2 sm:mb-8">
         <h1 className="text-xl font-semibold text-neutral-100">Project Manager</h1>
-        <Link href="/alerts" className="ml-auto mr-4 text-sm text-neutral-400 hover:text-neutral-100">
-          Alerts
-        </Link>
-        <Link href="/runners" className="mr-4 text-sm text-neutral-400 hover:text-neutral-100">
-          Runners
-        </Link>
-        <Link href="/settings" className="mr-4 text-sm text-neutral-400 hover:text-neutral-100">
-          Settings
-        </Link>
-        <form
-          action={async () => {
-            "use server";
-            await signOut({ redirectTo: "/signin" });
-          }}
-        >
-          <span className="mr-3 text-sm text-neutral-400">{login}</span>
-          <button type="submit" className="text-sm text-neutral-400 hover:text-neutral-100">
-            Sign out
-          </button>
-        </form>
+        <div className="flex flex-1 flex-wrap items-center gap-x-4 gap-y-2 sm:ml-auto sm:flex-initial">
+          <Link href="/alerts" className="text-sm text-neutral-400 hover:text-neutral-100">
+            Alerts
+          </Link>
+          <Link href="/runners" className="text-sm text-neutral-400 hover:text-neutral-100">
+            Runners
+          </Link>
+          <Link href="/settings" className="text-sm text-neutral-400 hover:text-neutral-100">
+            Settings
+          </Link>
+          <form
+            action={async () => {
+              "use server";
+              await signOut({ redirectTo: "/signin" });
+            }}
+            className="flex items-center gap-3"
+          >
+            <span className="text-sm text-neutral-400">{login}</span>
+            <button type="submit" className="text-sm text-neutral-400 hover:text-neutral-100">
+              Sign out
+            </button>
+          </form>
+        </div>
       </header>
 
       <FilterBar values={filterFormValues(sp)} />
@@ -60,8 +63,8 @@ export default async function Home({
 
       {apps.map((app, i) => (
         <section key={app.id} className="mb-10">
-          <div className="mb-3 flex items-baseline gap-3">
-            <h2 className="text-lg font-medium text-neutral-100">
+          <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-2">
+            <h2 className="min-w-0 text-lg font-medium text-neutral-100">
               <Link href={`/apps/${app.key}`} className="hover:underline">
                 {app.name}
               </Link>
@@ -72,7 +75,7 @@ export default async function Home({
             </span>
             <Link
               href={`/apps/${app.key}/issues/new`}
-              className="ml-auto rounded-md border border-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-900"
+              className="ml-auto rounded-md border border-neutral-800 px-2.5 py-1.5 text-xs text-neutral-300 hover:bg-neutral-900"
             >
               New issue
             </Link>
