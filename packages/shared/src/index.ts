@@ -351,6 +351,66 @@ export type AddRunUsageInput = z.infer<typeof AddRunUsageInput>;
 export const SetPauseInput = z.object({ paused: z.boolean(), reason: z.string().max(500).optional() });
 export type SetPauseInput = z.infer<typeof SetPauseInput>;
 
+// ---------- AWS cloud runners (PM-61) ----------
+
+/** Our tracked lifecycle for a launched instance. The AWS account is the real source of truth;
+ *  these are the states the control plane itself drives (start → running, stop, terminate). */
+export const CLOUD_INSTANCE_STATES = ["running", "stopped", "terminated"] as const;
+export const CloudInstanceState = z.enum(CLOUD_INSTANCE_STATES);
+export type CloudInstanceState = z.infer<typeof CloudInstanceState>;
+
+export interface AwsInstanceType {
+  type: string;
+  /** Approximate on-demand us-east-1 Linux price. Notional (PM-66-style): shown for the start
+   *  confirmation and the spend estimate, never a billed amount. */
+  usdPerHour: number;
+  vcpus: number;
+  memoryGiB: number;
+}
+
+/**
+ * Allow-list of EC2 instance types the owner may launch, with approximate hourly pricing.
+ * Mirrors the default `AllowedInstanceTypes` in the PM-59 CloudFormation template, which enforces
+ * the same list in IAM (so a non-allow-listed type is denied twice — here for a clear error, and
+ * at the AWS API as the real guardrail).
+ */
+export const AWS_INSTANCE_TYPES: readonly AwsInstanceType[] = [
+  { type: "t3.micro", usdPerHour: 0.0104, vcpus: 2, memoryGiB: 1 },
+  { type: "t3.small", usdPerHour: 0.0208, vcpus: 2, memoryGiB: 2 },
+  { type: "t3.medium", usdPerHour: 0.0416, vcpus: 2, memoryGiB: 4 },
+  { type: "t4g.small", usdPerHour: 0.0168, vcpus: 2, memoryGiB: 2 },
+  { type: "t4g.medium", usdPerHour: 0.0336, vcpus: 2, memoryGiB: 4 },
+  { type: "c7g.medium", usdPerHour: 0.0361, vcpus: 1, memoryGiB: 2 },
+] as const;
+
+/** The allow-listed type (with pricing/specs), or undefined if the type isn't on the list. */
+export function awsInstanceType(type: string): AwsInstanceType | undefined {
+  return AWS_INSTANCE_TYPES.find((t) => t.type === type);
+}
+
+/** Default auto-stop timer offered in the UI (hours). */
+export const AWS_DEFAULT_AUTO_STOP_HOURS = 4;
+/** Hard upper bound on the auto-stop timer (hours). A start requesting more is refused. */
+export const AWS_MAX_AUTO_STOP_HOURS = 24;
+/** Default month-to-date spend cap (USD) when PM_AWS_MONTHLY_CAP_USD is unset. Matches the
+ *  CloudFormation `MonthlyBudgetUsd` default. */
+export const AWS_DEFAULT_MONTHLY_CAP_USD = 50;
+
+/** Optional human label for the instance; becomes its EC2 `Name` tag. */
+const CloudInstanceName = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{0,62}$/, "lowercase letters, digits and dashes")
+  .optional();
+
+export const StartInstanceInput = z.object({
+  instanceType: z.string().min(1).max(50),
+  /** Mandatory auto-stop timer in hours (0 < h ≤ 24). No default on purpose: a start with no
+   *  timer must be refused, so the caller always chooses one (the UI defaults the field to 4h). */
+  autoStopHours: z.number().positive().max(AWS_MAX_AUTO_STOP_HOURS),
+  name: CloudInstanceName,
+});
+export type StartInstanceInput = z.infer<typeof StartInstanceInput>;
+
 // ---------- Outcome classification (PM-46, PM-47) ----------
 
 /** Transport-level auth failures the runner can't fix (CLI needs re-login, bad API key, ...). */

@@ -55,6 +55,9 @@ export default async function Home({
           <Link href="/runners" className="text-sm text-neutral-400 hover:text-neutral-100">
             Runners
           </Link>
+          <Link href="/infra" className="text-sm text-neutral-400 hover:text-neutral-100">
+            Infra
+          </Link>
           <Link href="/settings" className="text-sm text-neutral-400 hover:text-neutral-100">
             Settings
           </Link>

@@ -3,6 +3,7 @@ import {
   CHAT_ACTION_STATUSES,
   CHAT_MESSAGE_ROLES,
   CHAT_THREAD_STATUSES,
+  CLOUD_INSTANCE_STATES,
   DOC_KINDS,
   DOC_STATUSES,
   DRAFT_STATUSES,
@@ -455,6 +456,43 @@ export const chatActions = pgTable(
   ],
 );
 
+export const cloudInstanceState = pgEnum("cloud_instance_state", CLOUD_INSTANCE_STATES);
+
+/**
+ * An EC2 instance the owner launched as a cloud runner (PM-61). AWS is the source of truth for
+ * the instance's real lifecycle; this row records what we launched, its mandatory auto-stop timer
+ * (`autoStopAt`, enforced by the daily backstop and by the runner's own idle poweroff), and the
+ * notional hourly price used for the start confirmation, the spend estimate and the month-to-date
+ * cap check. `sandbox` marks instances created against the in-memory fake EC2 client (local dev
+ * and the critical E2E suite) so they are never confused with real spend.
+ */
+export const cloudInstances = pgTable(
+  "cloud_instances",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** AWS instance id (e.g. i-0abc…), or a synthetic id in sandbox mode. */
+    instanceId: text("instance_id").notNull(),
+    name: text("name"),
+    instanceType: text("instance_type").notNull(),
+    usdPerHour: doublePrecision("usd_per_hour").notNull(),
+    region: text("region"),
+    state: cloudInstanceState("state").notNull().default("running"),
+    /** When the instance must be stopped by at the latest (mandatory timer). */
+    autoStopAt: timestamp("auto_stop_at", { withTimezone: true }).notNull(),
+    /** Always "user:<login>": only the owner can start instances. */
+    launchedBy: text("launched_by").notNull(),
+    launchedAt: timestamp("launched_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Set when stopped or terminated; the running stretch is launchedAt→(stoppedAt ?? now). */
+    stoppedAt: timestamp("stopped_at", { withTimezone: true }),
+    sandbox: boolean("sandbox").notNull().default(false),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex("cloud_instances_instance_id_uq").on(t.instanceId),
+    index("cloud_instances_state_idx").on(t.state, t.autoStopAt),
+  ],
+);
+
 /** Global key/value settings (e.g. "runners.paused"). */
 export const settings = pgTable("settings", {
   key: text("key").primaryKey(),
@@ -480,6 +518,7 @@ export type DocumentRevision = typeof documentRevisions.$inferSelect;
 export type ChatThread = typeof chatThreads.$inferSelect;
 export type ChatMessage = typeof chatMessages.$inferSelect;
 export type ChatAction = typeof chatActions.$inferSelect;
+export type CloudInstance = typeof cloudInstances.$inferSelect;
 
 export const alertStatus = pgEnum("alert_status", ALERT_STATUSES);
 

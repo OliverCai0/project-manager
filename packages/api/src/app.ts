@@ -22,6 +22,7 @@ import {
   RunStatus,
   SetChatThreadActiveInput,
   SetPauseInput,
+  StartInstanceInput,
   type TokenScope,
   UpdateAgentProfileInput,
   UpdateAppInput,
@@ -65,6 +66,15 @@ import {
   updateDocument,
 } from "./services/documents";
 import { computeInbox } from "./services/inbox";
+import {
+  type AwsInfraConfig,
+  type Ec2Client,
+  listInstances,
+  startInstance,
+  stopExpiredInstances,
+  stopInstance,
+  terminateInstance,
+} from "./services/infra";
 import {
   addComment,
   addDependency,
@@ -123,6 +133,17 @@ export interface CreateApiOptions {
    * still recorded (and shown in the UI) but delivery is reported as failed and retried next check.
    */
   getNotifier?: () => Notifier;
+  /**
+   * AWS cloud-runner configuration (PM-61), or null when AWS env is not set. When null the
+   * Infrastructure page shows "AWS not set up" and every action is refused.
+   */
+  getAwsInfraConfig?: () => AwsInfraConfig | null;
+  /**
+   * The EC2 client for cloud-runner lifecycle actions (PM-61). Null when AWS is not configured.
+   * Everything is built against an injectable client so production can use the real AWS client
+   * (PM-59 OIDC role) while dev/CI/tests use the in-memory fake — no spend without opting in.
+   */
+  getEc2Client?: () => Ec2Client | null;
 }
 
 type Env = { Variables: { principal: Principal } };
@@ -574,6 +595,50 @@ export function createApi(opts: CreateApiOptions) {
   app.post("/runs/:id/usage", write, async (c) => {
     const input = parse(AddRunUsageInput, await jsonBody(c));
     return c.json(await addRunUsage(opts.getDb(), c.get("principal").id, c.req.param("id"), input));
+  });
+
+  // ---- cloud runners on AWS (PM-61) ----
+  // The service re-checks `user:` on every start/stop/terminate (agent tokens get 403); the
+  // backstop is a system job (alerts scope, like /alerts/check). All actions go through the
+  // injected EC2 client, so without AWS env configured there is simply no client and no spend.
+  const awsConfig = () => opts.getAwsInfraConfig?.() ?? null;
+  const ec2 = () => opts.getEc2Client?.() ?? null;
+  const requireAws = (): { config: AwsInfraConfig; client: Ec2Client } => {
+    const config = awsConfig();
+    const client = ec2();
+    if (!config || !client) throw new ApiError(409, "aws_not_configured", "AWS is not set up");
+    return { config, client };
+  };
+
+  app.get("/infra", read, async (c) => {
+    const config = awsConfig();
+    if (!config) return c.json({ configured: false });
+    return c.json({ configured: true, ...(await listInstances(opts.getDb(), config)) });
+  });
+
+  app.post("/infra/instances", write, async (c) => {
+    const { config, client } = requireAws();
+    const input = parse(StartInstanceInput, await jsonBody(c));
+    return c.json(await startInstance(opts.getDb(), c.get("principal").id, client, config, input), 201);
+  });
+
+  app.post("/infra/instances/:id/stop", write, async (c) => {
+    const { client } = requireAws();
+    return c.json(await stopInstance(opts.getDb(), c.get("principal").id, client, c.req.param("id")));
+  });
+
+  app.post("/infra/instances/:id/terminate", write, async (c) => {
+    const { client } = requireAws();
+    return c.json(await terminateInstance(opts.getDb(), c.get("principal").id, client, c.req.param("id")));
+  });
+
+  // Daily backstop (Vercel cron): stop any instance past its auto-stop timer. No-op when AWS is
+  // not configured. `alerts` scope, same as the scheduled /alerts/check.
+  app.post("/infra/backstop", alertsScope, async (c) => {
+    const config = awsConfig();
+    const client = ec2();
+    if (!config || !client) return c.json({ stopped: [] });
+    return c.json({ stopped: await stopExpiredInstances(opts.getDb(), client) });
   });
 
   // ---- MCP (Streamable HTTP, stateless). Scopes are enforced per tool. ----
