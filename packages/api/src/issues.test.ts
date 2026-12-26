@@ -55,11 +55,46 @@ describe("resetting attemptCount (PM-46)", () => {
     expect((await call("GET", `/issues/${ref}`)).body).toMatchObject({ state: "blocked" });
   });
 
-  it("agent tokens may still patch other fields (attemptCount is the only admin-gated field)", async () => {
+  it("agent tokens may still patch other fields (attemptCount/infraCancelCount are the only admin-gated fields)", async () => {
     const created = await call("POST", "/apps/ISS/issues", { title: "normal", state: "todo" });
     const ref = created.body.ref;
     const res = await call("PATCH", `/issues/${ref}`, { priority: 2 }, "agent");
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ priority: 2 });
+  });
+});
+
+describe("resetting infraCancelCount (PM-51)", () => {
+  it("lets an admin/owner reset infraCancelCount alongside attemptCount", async () => {
+    const created = await call("POST", "/apps/ISS/issues", { title: "infra-flaky", state: "blocked" });
+    const ref = created.body.ref;
+    const res = await call(
+      "PATCH",
+      `/issues/${ref}`,
+      { state: "todo", attemptCount: 0, infraCancelCount: 0 },
+      "owner",
+    );
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ state: "todo", attemptCount: 0, infraCancelCount: 0 });
+  });
+
+  it("rejects a non-admin agent token trying to reset infraCancelCount, even alone", async () => {
+    const created = await call("POST", "/apps/ISS/issues", { title: "infra-flaky2", state: "blocked" });
+    const ref = created.body.ref;
+    const res = await call("PATCH", `/issues/${ref}`, { infraCancelCount: 0 }, "agent");
+    expect(res.status).toBe(403);
+  });
+
+  it("rejects a non-admin agent token trying to reset both counters", async () => {
+    const created = await call("POST", "/apps/ISS/issues", { title: "infra-flaky3", state: "blocked" });
+    const ref = created.body.ref;
+    const res = await call(
+      "PATCH",
+      `/issues/${ref}`,
+      { state: "todo", attemptCount: 0, infraCancelCount: 0 },
+      "agent",
+    );
+    expect(res.status).toBe(403);
+    expect((await call("GET", `/issues/${ref}`)).body).toMatchObject({ state: "blocked" });
   });
 });

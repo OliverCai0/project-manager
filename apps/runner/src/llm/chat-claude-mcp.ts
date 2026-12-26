@@ -74,7 +74,7 @@ export function buildChatMcpSystemPrompt(ctx: ChatContext): string {
     "structured action for them to confirm — never claim you already did it.",
     "Supported action kinds (set `actions` to an array of 0-5 of these; omit/empty if just",
     "answering — never invent a kind that isn't listed):",
-    '- {"kind":"update_issue","ref":"PM-12","fields":{...partial issue fields except attemptCount...}}',
+    '- {"kind":"update_issue","ref":"PM-12","fields":{...partial issue fields except attemptCount/infraCancelCount...}}',
     '- {"kind":"add_comment","ref":"PM-12","body":"..."}',
     '- {"kind":"create_issue","draft":{"title":...,"description":...,"acceptanceCriteria":[...],"priority":0-4,"riskLevel":"low|medium|high","labels":[...],"dependencies":[...]}}',
     '- {"kind":"reset_attempts","ref":"PM-12"}',
