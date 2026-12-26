@@ -148,7 +148,7 @@ export async function chatReplyViaClaudeMcp(
     const state: StreamState = {};
     const r = await run(CLAUDE_BIN(), args, {
       cwd: process.cwd(),
-      env: claudeEnv(),
+      env: await claudeEnv(),
       timeoutMs: deps.timeoutMs ?? 60_000,
       onLine: (line) => {
         parseStreamLine(line, state);
