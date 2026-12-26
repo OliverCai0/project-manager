@@ -180,19 +180,18 @@ async function main() {
   // Pick up merged runner changes between runs (PM-43): while idle, at most every
   // PM_SELF_UPDATE_INTERVAL_MS, fetch origin and update this checkout in place if it's safe.
   // `process.cwd()` is the dedicated checkout the daemon runs from (see README).
-  const selfUpdateCheck =
-    config.selfUpdateIntervalMs > 0
-      ? throttle(
-          () =>
-            checkForUpdate({
-              git: gitSelfUpdate(process.cwd()),
-              commands: pnpmSelfUpdateCommands(process.cwd(), controller.signal),
-              log,
-            }),
-          config.selfUpdateIntervalMs,
-        )
-      : undefined;
-  const selfUpdate = selfUpdateCheck ? async () => (await selfUpdateCheck()).updated : undefined;
+  const runSelfUpdateCheck = () =>
+    checkForUpdate({
+      git: gitSelfUpdate(process.cwd()),
+      commands: pnpmSelfUpdateCommands(process.cwd(), controller.signal),
+      log,
+    });
+  const throttledSelfUpdateCheck =
+    config.selfUpdateIntervalMs > 0 ? throttle(runSelfUpdateCheck, config.selfUpdateIntervalMs) : undefined;
+  // `force` (PM-57's "Update now" control) bypasses the normal throttle interval.
+  const selfUpdate = throttledSelfUpdateCheck
+    ? async (force?: boolean) => (await (force ? runSelfUpdateCheck() : throttledSelfUpdateCheck())).updated
+    : undefined;
 
   const stats = await runRunner({
     config,
@@ -203,7 +202,7 @@ async function main() {
     openPrCheck,
     selfUpdate,
   });
-  process.exit(stats.restartForUpdate ? SELF_UPDATE_EXIT_CODE : 0);
+  process.exit(stats.restartForUpdate || stats.restartRequested ? SELF_UPDATE_EXIT_CODE : 0);
 }
 
 main().catch((err) => {
