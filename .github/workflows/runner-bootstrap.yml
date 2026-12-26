@@ -1,0 +1,35 @@
+# Cloud-runner bootstrap end-to-end test (PM-60/PM-69): builds a bare Ubuntu image that runs
+# apps/runner/aws/bootstrap.sh twice (fresh + idempotent) and asserts the toolchain exists. No AWS
+# and no secrets are involved. The docker-free checks run in the main CI job (pnpm test).
+name: Runner bootstrap
+
+on:
+  pull_request:
+    paths:
+      - "apps/runner/aws/**"
+      - ".github/workflows/runner-bootstrap.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/runner/aws/**"
+  schedule:
+    # Weekly, so upstream installer changes (NodeSource, Claude CLI, gitleaks) surface early.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runner-bootstrap-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bootstrap:
+    name: Bootstrap on a clean Ubuntu box
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the bootstrap test image (fails if bootstrap errors or isn't idempotent)
+        run: docker build --progress=plain -f apps/runner/aws/Dockerfile.bootstrap-test -t pm-bootstrap-test .
