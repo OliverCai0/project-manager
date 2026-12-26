@@ -22,7 +22,15 @@ export default async function SettingsPage() {
           ← Issues
         </Link>
       </div>
-      <h1 className="mb-6 text-xl font-semibold text-neutral-100">Settings</h1>
+      <header className="mb-6 flex flex-wrap items-baseline gap-3">
+        <h1 className="text-xl font-semibold text-neutral-100">Settings</h1>
+        <Link
+          href="/settings/tokens"
+          className="ml-auto rounded-md border border-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-900"
+        >
+          API tokens
+        </Link>
+      </header>
 
       <section className="mb-10">
         <header className="mb-3 flex items-baseline gap-3">

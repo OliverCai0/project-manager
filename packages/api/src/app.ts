@@ -101,6 +101,7 @@ import {
   runnerHeartbeat,
   setPauseState,
 } from "./services/runs";
+import { CreateTokenInput, createToken, listTokens, revokeToken } from "./services/tokens";
 import { type SseOptions, streamChatMessages, streamRunEvents } from "./sse";
 import { API_VERSION } from "./version";
 
@@ -443,6 +444,20 @@ export function createApi(opts: CreateApiOptions) {
 
   app.delete("/profile-rules/:id", admin, async (c) =>
     c.json(await deleteProfileRule(opts.getDb(), c.get("principal").id, c.req.param("id"))),
+  );
+
+  // ---- API tokens (PM-7): listing needs admin; create/revoke also require the owner (service) ----
+  app.get("/tokens", admin, async (c) => c.json({ tokens: await listTokens(opts.getDb()) }));
+
+  app.post("/tokens", admin, async (c) => {
+    const input = parse(CreateTokenInput, await jsonBody(c));
+    const created = await createToken(opts.getDb(), c.get("principal").id, input);
+    c.header("Cache-Control", "no-store");
+    return c.json(created, 201);
+  });
+
+  app.delete("/tokens/:id", admin, async (c) =>
+    c.json({ token: await revokeToken(opts.getDb(), c.get("principal").id, c.req.param("id")) }),
   );
 
   // ---- owner alerts (PM-55) ----
