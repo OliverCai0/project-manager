@@ -87,6 +87,7 @@ export async function runChatPollLoop(opts: ChatPollOptions): Promise<void> {
         return {
           reply: { message: mcpReply.message, draft: null, actions: mcpReply.actions },
           source: "claude_mcp",
+          usage: mcpReply.usage,
         };
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
@@ -116,6 +117,7 @@ export async function runChatPollLoop(opts: ChatPollOptions): Promise<void> {
           model: result.model,
           hasDraft: !!result.reply.draft,
           actionCount: result.reply.actions?.length ?? 0,
+          usage: result.usage,
         });
         await api.postChatMessage(claim.thread.id, {
           role: "assistant",

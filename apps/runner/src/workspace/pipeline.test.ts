@@ -528,7 +528,7 @@ describe("review gate (PM-26)", () => {
   const approve: ReviewResult = {
     verdict: "approve",
     criteria: [{ verdict: "pass", text: "works: proven by feature.test.ts" }],
-    usage: { inputTokens: 7, outputTokens: 3 },
+    usage: { sonnet: { inputTokens: 7, outputTokens: 3 } },
   };
   const requestChanges: ReviewResult = {
     verdict: "request_changes",
@@ -575,8 +575,8 @@ describe("review gate (PM-26)", () => {
     expect(merged).toEqual(["https://github.com/o/r/pull/42"]);
     expect(result.nextIssueState).toBe("done");
     expect(c.comments[1]).toContain("Auto-merged ✅");
-    // reviewer usage is folded into the run's usage
-    expect(result.usage).toMatchObject({ inputTokens: 7, outputTokens: 3 });
+    // reviewer usage is folded into the run's usage, keyed by model (PM-66)
+    expect(result.usage).toMatchObject({ sonnet: { inputTokens: 7, outputTokens: 3 } });
   });
 
   it("runs onMerged right after the squash-merge, so the preview sweep isn't limited to its interval (PM-68)", async () => {
@@ -778,19 +778,24 @@ describe("review gate (PM-26)", () => {
 });
 
 describe("mergeUsage", () => {
-  it("sums token counts and cost across worker and reviewer", () => {
+  it("sums token counts and cost per model, keeping distinct models separate (PM-66)", () => {
     expect(
-      mergeUsage({ inputTokens: 100, costUsd: 0.4, model: "m" }, { inputTokens: 20, outputTokens: 5 }),
+      mergeUsage(
+        { haiku: { inputTokens: 100, costUsd: 0.4 } },
+        { haiku: { inputTokens: 20, outputTokens: 5 }, sonnet: { inputTokens: 7 } },
+      ),
     ).toEqual({
-      inputTokens: 120,
-      outputTokens: 5,
-      cacheReadTokens: undefined,
-      cacheWriteTokens: undefined,
-      costUsd: 0.4,
-      durationMs: undefined,
-      model: "m",
+      haiku: {
+        inputTokens: 120,
+        outputTokens: 5,
+        cacheReadTokens: undefined,
+        cacheWriteTokens: undefined,
+        costUsd: 0.4,
+        durationMs: undefined,
+      },
+      sonnet: { inputTokens: 7 },
     });
-    expect(mergeUsage(undefined, { inputTokens: 1 })).toEqual({ inputTokens: 1 });
+    expect(mergeUsage(undefined, { haiku: { inputTokens: 1 } })).toEqual({ haiku: { inputTokens: 1 } });
     expect(mergeUsage(undefined, undefined)).toBeUndefined();
   });
 });

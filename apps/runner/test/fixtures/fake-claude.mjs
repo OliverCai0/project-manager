@@ -47,10 +47,11 @@ if (report) {
   );
 }
 const out = (o) => console.log(JSON.stringify(o));
+const modelIdx = args.indexOf("--model");
 out({
   type: "system",
   subtype: "init",
-  model: "claude-test",
+  model: modelIdx >= 0 ? args[modelIdx + 1] : "claude-test",
   apiKeySource: mode === "apikey" ? "ANTHROPIC_API_KEY" : "none",
   tools: ["Read"],
 });

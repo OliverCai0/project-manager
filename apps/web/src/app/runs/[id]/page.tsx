@@ -6,6 +6,7 @@ import { notFound, redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import { getOwnerLogin } from "@/auth";
 import { RunTimeline } from "@/components/run-timeline";
+import { RunUsageSummary } from "@/components/run-usage";
 import type { RunDto, RunEventDto } from "@/lib/run-stream";
 import { formatTime, parseActor } from "@/lib/ui";
 
@@ -48,6 +49,7 @@ export default async function RunPage({ params }: Params) {
     runnerName: run.runnerName,
     profile: run.profile,
     model: run.model,
+    usage: run.usage,
     issueRef: run.issueRef,
     issueTitle: run.issueTitle,
     createdAt: run.createdAt.toISOString(),
@@ -98,6 +100,9 @@ export default async function RunPage({ params }: Params) {
             {run.model ? <code className="break-all font-mono text-xs">{run.model}</code> : "—"}
           </Field>
           <Field label="Attempt">{run.attempt}</Field>
+          <Field label="Usage (notional)">
+            <RunUsageSummary usage={run.usage} />
+          </Field>
           <Field label="Branch">
             {run.branch ? <code className="break-all font-mono text-xs">{run.branch}</code> : "—"}
           </Field>

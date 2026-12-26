@@ -1,6 +1,7 @@
 import { apiTokens, type Db, hashToken } from "@pm/db";
 import {
   AddDependencyInput,
+  AddRunUsageInput,
   AppendRunEventsInput,
   ClaimChatThreadInput,
   ClaimRunInput,
@@ -88,6 +89,7 @@ import {
   updateProfileRule,
 } from "./services/profiles";
 import {
+  addRunUsage,
   appendRunEvents,
   claimRun,
   finishRun,
@@ -565,6 +567,13 @@ export function createApi(opts: CreateApiOptions) {
   app.post("/runs/:id/finish", write, async (c) => {
     const input = parse(FinishRunInput, await jsonBody(c));
     return c.json(await finishRun(opts.getDb(), c.get("principal").id, c.req.param("id"), input));
+  });
+
+  // Additive usage merge (PM-66): used by the PR keeper's conflict-resolution step, which runs
+  // after the run that opened the PR has already finished.
+  app.post("/runs/:id/usage", write, async (c) => {
+    const input = parse(AddRunUsageInput, await jsonBody(c));
+    return c.json(await addRunUsage(opts.getDb(), c.get("principal").id, c.req.param("id"), input));
   });
 
   // ---- MCP (Streamable HTTP, stateless). Scopes are enforced per tool. ----

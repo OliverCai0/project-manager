@@ -92,24 +92,34 @@ export async function computeMetrics(db: Db, opts: { days?: number; now?: Date }
     }
     maxAttempt.set(r.issueId, Math.max(maxAttempt.get(r.issueId) ?? 0, r.attempt));
 
-    const u = (r.usage ?? {}) as Record<string, unknown>;
-    const model = (typeof u.model === "string" && u.model) || r.model || "unknown";
-    const m = models.get(model) ?? {
-      model,
-      runs: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      costUsd: 0,
-    };
-    m.runs++;
-    m.inputTokens += num(u.inputTokens);
-    m.outputTokens += num(u.outputTokens);
-    m.cacheReadTokens += num(u.cacheReadTokens);
-    m.cacheWriteTokens += num(u.cacheWriteTokens);
-    m.costUsd += num(u.costUsd);
-    models.set(model, m);
+    // Usage is keyed by model (PM-66). Older rows used a flat shape ({ model, inputTokens, … }).
+    const raw = (r.usage ?? {}) as Record<string, unknown>;
+    const isFlat = ["inputTokens", "outputTokens", "costUsd", "model"].some((k) => k in raw);
+    const entries: [string, Record<string, unknown>][] = isFlat
+      ? [[(typeof raw.model === "string" && raw.model) || r.model || "unknown", raw]]
+      : Object.entries(raw).filter(
+          (e): e is [string, Record<string, unknown>] => !!e[1] && typeof e[1] === "object",
+        );
+    // A run with no usage still counts as a run of its model.
+    if (!entries.length) entries.push([r.model || "unknown", {}]);
+    for (const [model, u] of entries) {
+      const m = models.get(model) ?? {
+        model,
+        runs: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0,
+      };
+      m.runs++;
+      m.inputTokens += num(u.inputTokens);
+      m.outputTokens += num(u.outputTokens);
+      m.cacheReadTokens += num(u.cacheReadTokens);
+      m.cacheWriteTokens += num(u.cacheWriteTokens);
+      m.costUsd += num(u.costUsd);
+      models.set(model, m);
+    }
   }
 
   durations.sort((a, b) => a - b);

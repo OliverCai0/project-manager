@@ -3,6 +3,7 @@
  * question (no draft yet, `draft: null`) or a short reply plus a structured issue draft. Uses the
  * same local-model-first / `claude -p` fallback chain as PM-40's issue drafting.
  */
+import type { RunUsage } from "@pm/sdk";
 import { IssueDraftSchema, type ProposedAction } from "@pm/shared";
 import { z } from "zod";
 import { capMaxLength } from "./issue-draft";
@@ -64,6 +65,8 @@ export interface ChatReplyResult {
   latencyMs?: number;
   /** Present when source is "fallback"/"local" after claude_mcp failed: why it wasn't used. */
   reason?: string;
+  /** PM-66: only set for "claude_mcp"; logged, not persisted — chat isn't tied to a `runs` row. */
+  usage?: RunUsage;
 }
 
 export async function draftChatReply(

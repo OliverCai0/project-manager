@@ -61,7 +61,10 @@ describe("chatReplyViaClaudeMcp (fake claude binary)", () => {
       "chat-ro-token",
       workRoot,
     );
-    expect(reply).toEqual({ message: "PM-12 is in review, assigned to agent:worker.", actions: [] });
+    expect(reply).toMatchObject({ message: "PM-12 is in review, assigned to agent:worker.", actions: [] });
+    // usage from the stream result is threaded through, keyed by model (PM-66); logged, not
+    // persisted — chat isn't tied to a `runs` row.
+    expect(reply.usage).toMatchObject({ "claude-chat-test": { inputTokens: 10, outputTokens: 5 } });
 
     const r = JSON.parse(readFileSync(report, "utf8"));
     expect(r.sawAnthropicKey).toBe(false); // subscription only, never a metered key
