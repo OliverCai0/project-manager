@@ -33,6 +33,19 @@ export {
 } from "./services/documents";
 export { computeInbox, describeAction, type Inbox } from "./services/inbox";
 export {
+  type AwsInfraConfig,
+  type CloudInstanceDto,
+  type Ec2Client,
+  fakeEc2Client,
+  type InfraStatus,
+  listInstances,
+  mtdSpendUsd,
+  startInstance,
+  stopExpiredInstances,
+  stopInstance,
+  terminateInstance,
+} from "./services/infra";
+export {
   addComment,
   createIssue,
   type IssueDto,
