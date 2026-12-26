@@ -223,6 +223,47 @@ describe("keepPrsOnce: auto-merge gate (PM-25 reuse)", () => {
     expect(api.updateCalls).toEqual([{ ref: "PM-1", input: { state: "done" } }]);
   });
 
+  it("runs onMerged right after the squash-merge (PM-68)", async () => {
+    const headSha = (await run("git", ["rev-parse", `refs/heads/${branch}`], repo)).trim();
+    const github = fakeGithub([approvedPr(headSha)]);
+    const api = fakeApi({ ref: "PM-1", riskLevel: "low" });
+    let onMergedCalls = 0;
+    await keepPrsOnce({
+      github,
+      api,
+      log: quiet,
+      repo,
+      workRoot: join(root, "work"),
+      attempts: new Map(),
+      resolveConflicts: async () => ({ ok: true }),
+      onMerged: async () => {
+        onMergedCalls++;
+      },
+    });
+    expect(github.mergeCalls).toEqual([{ number: 1, headSha }]);
+    expect(onMergedCalls).toBe(1);
+  });
+
+  it("a failing onMerged doesn't undo the merge or block the issue moving to done (PM-68)", async () => {
+    const headSha = (await run("git", ["rev-parse", `refs/heads/${branch}`], repo)).trim();
+    const github = fakeGithub([approvedPr(headSha)]);
+    const api = fakeApi({ ref: "PM-1", riskLevel: "low" });
+    await keepPrsOnce({
+      github,
+      api,
+      log: quiet,
+      repo,
+      workRoot: join(root, "work"),
+      attempts: new Map(),
+      resolveConflicts: async () => ({ ok: true }),
+      onMerged: async () => {
+        throw new Error("vercel is down");
+      },
+    });
+    expect(github.mergeCalls).toEqual([{ number: 1, headSha }]);
+    expect(api.updateCalls).toEqual([{ ref: "PM-1", input: { state: "done" } }]);
+  });
+
   it.each(["medium", "high"] as const)("never merges a %s-risk PR", async (riskLevel) => {
     const headSha = (await run("git", ["rev-parse", `refs/heads/${branch}`], repo)).trim();
     const github = fakeGithub([approvedPr(headSha)]);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { countOpenAgentPrs } from "./preview-clients";
 import {
+  type ClosedPr,
   type GitHubClient,
   type OpenPr,
   openAgentPrGate,
@@ -8,6 +9,7 @@ import {
   type PreviewDeployment,
   runPreviewSweepLoop,
   sweepPreviews,
+  triggerPreviewSweep,
   type VercelClient,
 } from "./preview-sweep";
 import type { Logger } from "./types";
@@ -50,12 +52,17 @@ interface SetStatus {
 function fakeGithub(
   prs: OpenPr[],
   existingStatuses: Record<string, string> = {},
+  opts: { closedPrs?: ClosedPr[]; deletedBranches?: string[] } = {},
 ): GitHubClient & { statuses: SetStatus[] } {
   const statuses: SetStatus[] = [];
+  const deletedBranches = new Set(opts.deletedBranches ?? []);
   return {
     statuses,
     // Fixtures are same-repo PRs unless a test says otherwise (PM-65).
     listOpenPrs: async () => prs.map((p) => ({ sameRepo: true, ...p })),
+    listClosedPrs: async () => (opts.closedPrs ?? []).map((p) => ({ sameRepo: true, ...p })),
+    // Default: every branch still exists (fixtures don't model deleted branches unless asked).
+    branchExists: async (branch) => !deletedBranches.has(branch),
     getStatus: async (sha, context) =>
       context === PREVIEW_STATUS_CONTEXT ? (existingStatuses[sha] ?? null) : null,
     setCommitStatus: async (opts) => {
@@ -78,6 +85,78 @@ describe("sweepPreviews", () => {
 
     expect(vercel.deleted.sort()).toEqual(["dpl_nobranch", "dpl_stale"]);
     expect(result.deleted.map((d) => d.id).sort()).toEqual(["dpl_nobranch", "dpl_stale"]);
+  });
+
+  it("deletes a preview whose PR is merged/closed even when it's younger than the min age (PM-68)", async () => {
+    const young = deployment({
+      id: "dpl_merged_young",
+      branch: "agent/pm-40-merged",
+      createdAt: NOW - 5 * 60_000,
+    });
+    const github = fakeGithub([], {}, { closedPrs: [{ branch: "agent/pm-40-merged", state: "MERGED" }] });
+
+    const result = await sweepPreviews({ vercel: fakeVercel([young]), github, log: quiet, now: NOW });
+
+    expect(result.deleted.map((d) => d.id)).toEqual(["dpl_merged_young"]);
+  });
+
+  it("deletes a preview whose branch no longer exists even when it's younger than the min age (PM-68)", async () => {
+    const young = deployment({
+      id: "dpl_gone_young",
+      branch: "agent/pm-41-gone",
+      createdAt: NOW - 5 * 60_000,
+    });
+    const github = fakeGithub([], {}, { deletedBranches: ["agent/pm-41-gone"] });
+
+    const result = await sweepPreviews({ vercel: fakeVercel([young]), github, log: quiet, now: NOW });
+
+    expect(result.deleted.map((d) => d.id)).toEqual(["dpl_gone_young"]);
+  });
+
+  it("keeps a preview whose branch has no PR yet while it's younger than the min age (PM-68)", async () => {
+    const young = deployment({
+      id: "dpl_fresh_push",
+      branch: "agent/pm-70-fresh",
+      createdAt: NOW - 5 * 60_000,
+    });
+    const github = fakeGithub([]);
+
+    const result = await sweepPreviews({ vercel: fakeVercel([young]), github, log: quiet, now: NOW });
+
+    expect(result.deleted).toEqual([]);
+  });
+
+  it("reports every ERROR preview with the branch-limit symptom, deleted or not", async () => {
+    const limited = deployment({
+      id: "dpl_limited",
+      branch: "agent/pm-71-limited",
+      state: "ERROR",
+      errorMessage: "Resource provisioning failed",
+      createdAt: NOW - 5 * 60_000, // young, and no PR yet — not deleted, but still reported
+    });
+    const otherError = deployment({
+      id: "dpl_other_error",
+      branch: "agent/pm-72-other",
+      state: "ERROR",
+      errorMessage: "Build failed",
+      createdAt: NOW - 5 * 60_000,
+    });
+    const github = fakeGithub([]);
+
+    const result = await sweepPreviews({
+      vercel: fakeVercel([limited, otherError]),
+      github,
+      log: quiet,
+      now: NOW,
+    });
+
+    expect(result.deleted).toEqual([]);
+    expect(result.provisioningFailures).toEqual([
+      {
+        branch: "agent/pm-71-limited",
+        message: expect.stringContaining("Resource provisioning failed"),
+      },
+    ]);
   });
 
   it("never deletes production deployments or deployments with an unknown target", async () => {
@@ -173,6 +252,31 @@ describe("sweepPreviews", () => {
   });
 });
 
+describe("triggerPreviewSweep (PM-68)", () => {
+  it("runs the sweep immediately, after a merge, outside the regular interval", async () => {
+    let calls = 0;
+    const sweep = async () => {
+      calls++;
+      return { deleted: [], statuses: [], provisioningFailures: [] };
+    };
+
+    await triggerPreviewSweep({ sweep, log: quiet });
+
+    expect(calls).toBe(1);
+  });
+
+  it("never throws, even when the sweep itself fails", async () => {
+    const warnings: { msg: string; data?: Record<string, unknown> }[] = [];
+    const log: Logger = { ...quiet, warn: (msg, data) => warnings.push({ msg, data }) };
+    const sweep = async () => {
+      throw new Error("vercel is down");
+    };
+
+    await expect(triggerPreviewSweep({ sweep, log })).resolves.toBeUndefined();
+    expect(warnings).toMatchObject([{ msg: "post-merge preview sweep failed" }]);
+  });
+});
+
 describe("runPreviewSweepLoop", () => {
   it("logs a persistent failure once, not on every sweep (PM-50)", async () => {
     const warnings: { msg: string; data?: Record<string, unknown> }[] = [];
@@ -206,9 +310,9 @@ describe("runPreviewSweepLoop", () => {
       if (sweeps === 1) throw new Error("auth failure A");
       if (sweeps === 2) throw new Error("auth failure A");
       if (sweeps === 3) throw new Error("auth failure B");
-      if (sweeps === 4) return { deleted: [], statuses: [] };
+      if (sweeps === 4) return { deleted: [], statuses: [], provisioningFailures: [] };
       controller.abort();
-      return { deleted: [], statuses: [] };
+      return { deleted: [], statuses: [], provisioningFailures: [] };
     };
 
     await runPreviewSweepLoop({ intervalMs: 0, signal: controller.signal, log, sweep });

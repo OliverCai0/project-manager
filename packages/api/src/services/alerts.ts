@@ -9,7 +9,7 @@
  * The partial unique index on `alerts.key WHERE status = 'firing'` makes this safe to run
  * concurrently: a condition notifies exactly once per episode.
  */
-import { alerts, apps, type Db, issues, runEvents, runners, runs } from "@pm/db";
+import { alerts, apps, type Db, issues, runEvents, runnerEvents, runners, runs } from "@pm/db";
 import { and, arrayContains, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { listReadyIssues } from "./issues";
 import { getPauseState } from "./runs";
@@ -27,6 +27,12 @@ export const NEEDS_OWNER_LABEL = "needs-owner";
 export const QUEUE_EMPTY_ALERT_MS = 2 * 60 * 60_000;
 /** Only smoke results this recent count (older failures are history, not an ongoing incident). */
 const SMOKE_LOOKBACK_MS = 7 * 24 * 60 * 60_000;
+/** Only preview-provisioning failures this recent count as an ongoing incident (PM-68). */
+const PREVIEW_PROVISIONING_LOOKBACK_MS = 24 * 60 * 60_000;
+/** Substring Vercel uses for the free-tier Neon branch cap exhaustion; must match
+ *  apps/runner/src/preview-sweep.ts's PROVISIONING_FAILED_MARKER (duplicated — @pm/api doesn't
+ *  depend on the runner). */
+const PROVISIONING_FAILED_MARKER = "Resource provisioning failed";
 /** Kinds delivered at low priority (informational, no sound) — see ntfyNotifier. */
 export const LOW_PRIORITY_KINDS = new Set(["queue_empty"]);
 
@@ -38,11 +44,14 @@ export interface AlertCondition {
     | "issue_blocked"
     | "needs_owner"
     | "queue_empty"
-    | "prod_smoke_failed";
+    | "prod_smoke_failed"
+    | "preview_provisioning_failed";
   title: string;
   body: string;
   path?: string;
 }
+
+export const PREVIEW_PROVISIONING_FAILED_KEY = "preview-provisioning-failed";
 
 export interface AlertMessage {
   title: string;
@@ -167,6 +176,31 @@ export async function evaluateAlertConditions(db: Db, now = new Date()): Promise
       title: "Production smoke check failed",
       body: `After merging ${pr}${problem}. The runner opened an automatic revert PR — check that it merges.`,
       path: "/runs",
+    });
+  }
+
+  // Preview provisioning failures (PM-68): the preview sweep reports every "Resource provisioning
+  // failed" deployment (the free-tier Neon branch cap symptom) as a runner event; the latest one
+  // within the lookback window firing means the condition is still live. Clears once a more
+  // recent runner event isn't one of these (the sweep's own fix, or the owner's manual cleanup).
+  const [provisioningFailure] = await db
+    .select({ message: runnerEvents.message, at: runnerEvents.createdAt })
+    .from(runnerEvents)
+    .where(
+      and(
+        eq(runnerEvents.type, "preview"),
+        sql`${runnerEvents.createdAt} > ${new Date(t - PREVIEW_PROVISIONING_LOOKBACK_MS)}`,
+      ),
+    )
+    .orderBy(desc(runnerEvents.createdAt), desc(runnerEvents.id))
+    .limit(1);
+  if (provisioningFailure?.message.includes(PROVISIONING_FAILED_MARKER)) {
+    out.push({
+      key: PREVIEW_PROVISIONING_FAILED_KEY,
+      kind: "preview_provisioning_failed",
+      title: "Preview deployment hit the Neon branch limit",
+      body: provisioningFailure.message,
+      path: "/runners",
     });
   }
 
