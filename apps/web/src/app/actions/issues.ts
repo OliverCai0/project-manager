@@ -65,6 +65,8 @@ export async function setIssueStateAction(ref: string, fd: FormData): Promise<vo
   await updateIssue(getDb(), actor, ref, { state: state.data });
   revalidatePath(`/issues/${ref}`);
   revalidatePath("/");
+  // App pages, including the board (PM-6), where the state select also lives.
+  revalidatePath("/apps/[key]", "layout");
 }
 
 export async function addCommentAction(ref: string, _prev: FormState, fd: FormData): Promise<FormState> {
