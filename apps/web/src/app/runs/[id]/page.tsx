@@ -64,7 +64,7 @@ export default async function RunPage({ params }: Params) {
   }));
 
   return (
-    <main className="mx-auto max-w-6xl px-6 py-8">
+    <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
       <nav className="mb-6 text-sm text-neutral-500">
         <Link href="/" className="hover:text-neutral-200">
           ← All issues
@@ -76,15 +76,15 @@ export default async function RunPage({ params }: Params) {
       </nav>
 
       <header className="mb-8">
-        <div className="mb-1 font-mono text-sm text-neutral-500" data-testid="run-id">
+        <div className="mb-1 break-all font-mono text-sm text-neutral-500" data-testid="run-id">
           run {run.id}
         </div>
-        <h1 className="text-2xl font-semibold text-neutral-100">
+        <h1 className="break-words text-lg font-semibold text-neutral-100 sm:text-2xl">
           {run.issueRef}: {run.issueTitle}
         </h1>
       </header>
 
-      <div className="grid gap-10 md:grid-cols-[1fr_260px]">
+      <div className="grid gap-8 sm:gap-10 md:grid-cols-[1fr_260px]">
         <section className="min-w-0">
           <h2 className="mb-3 text-sm font-medium text-neutral-400">Timeline</h2>
           <RunTimeline initialRun={initialRun} initialEvents={initialEvents} />
@@ -95,11 +95,11 @@ export default async function RunPage({ params }: Params) {
           <Field label="Runner">{run.runnerName ?? "—"}</Field>
           <Field label="Profile">{run.profile ?? "—"}</Field>
           <Field label="Model">
-            {run.model ? <code className="font-mono text-xs">{run.model}</code> : "—"}
+            {run.model ? <code className="break-all font-mono text-xs">{run.model}</code> : "—"}
           </Field>
           <Field label="Attempt">{run.attempt}</Field>
           <Field label="Branch">
-            {run.branch ? <code className="font-mono text-xs">{run.branch}</code> : "—"}
+            {run.branch ? <code className="break-all font-mono text-xs">{run.branch}</code> : "—"}
           </Field>
           <Field label="PR">
             {run.prUrl ? (

@@ -19,18 +19,18 @@ export default async function ChatThreadsPage({ params }: { params: Promise<{ ke
   const threads = await listChatThreads(db, app.key);
 
   return (
-    <main className="mx-auto max-w-3xl px-6 py-10">
+    <main className="mx-auto max-w-3xl px-4 py-6 sm:px-6 sm:py-10">
       <div className="mb-2">
         <Link href={`/apps/${app.key}`} className="text-sm text-neutral-400 hover:text-neutral-100">
           ← {app.name}
         </Link>
       </div>
-      <header className="mb-6 flex items-center justify-between">
+      <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-semibold text-neutral-100">Chat</h1>
         <form action={createChatThreadAction.bind(null, app.key)}>
           <button
             type="submit"
-            className="rounded-md border border-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-900"
+            className="min-h-11 rounded-md border border-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-900 sm:min-h-0"
           >
             New thread
           </button>
@@ -50,9 +50,11 @@ export default async function ChatThreadsPage({ params }: { params: Promise<{ ke
             <li key={t.id}>
               <Link
                 href={`/apps/${app.key}/chat/${t.id}`}
-                className="flex items-center justify-between gap-3 px-3 py-2 text-sm hover:bg-neutral-900"
+                className="flex items-center gap-3 px-3 py-2.5 text-sm hover:bg-neutral-900"
               >
-                <span className="truncate text-neutral-200">{t.title ?? "Untitled thread"}</span>
+                <span className="min-w-0 flex-1 truncate text-neutral-200">
+                  {t.title ?? "Untitled thread"}
+                </span>
                 <span className="shrink-0 text-xs text-neutral-500">{formatTime(t.updatedAt)}</span>
               </Link>
             </li>

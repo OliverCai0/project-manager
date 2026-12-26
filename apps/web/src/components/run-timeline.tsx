@@ -58,7 +58,7 @@ export function RunTimeline({
 
   return (
     <div data-testid="run-timeline">
-      <div className="mb-3 flex items-center gap-2 text-sm">
+      <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
         <span
           className={`rounded px-2 py-0.5 text-xs ${RUN_STATUS_STYLE[run.status]}`}
           data-testid="run-status"

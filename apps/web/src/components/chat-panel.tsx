@@ -93,10 +93,10 @@ export function ChatPanel({
   }
 
   return (
-    <div className="flex h-[70vh] flex-col" data-testid="chat-panel">
+    <div className="flex min-h-0 flex-1 flex-col sm:h-[70vh] sm:flex-none" data-testid="chat-panel">
       {!anyRunnerOnline ? (
         <p
-          className="mb-3 rounded-md border border-amber-900/60 bg-amber-950/20 px-3 py-2 text-xs text-amber-300"
+          className="mb-3 shrink-0 rounded-md border border-amber-900/60 bg-amber-950/20 px-3 py-2 text-xs text-amber-300"
           data-testid="no-runner-banner"
         >
           No runner is online right now — your message will wait here until one connects.
@@ -125,7 +125,10 @@ export function ChatPanel({
         <div ref={bottomRef} />
       </div>
 
-      <div className="mt-3 flex items-center gap-1 text-xs text-neutral-600" data-testid="chat-connection">
+      <div
+        className="mt-3 flex shrink-0 items-center gap-1 text-xs text-neutral-600"
+        data-testid="chat-connection"
+      >
         <span
           className={`inline-block h-1.5 w-1.5 rounded-full ${
             connection === "live" ? "bg-emerald-400" : "bg-neutral-600"
@@ -134,7 +137,7 @@ export function ChatPanel({
         {connection === "live" ? "live" : connection === "connecting" ? "connecting…" : "reconnecting…"}
       </div>
 
-      <div className="mt-2 flex gap-2">
+      <div className="mt-2 flex shrink-0 gap-2">
         <textarea
           value={input}
           onChange={(e) => setInput(e.target.value)}
@@ -147,13 +150,13 @@ export function ChatPanel({
           rows={2}
           placeholder="Describe what you want…"
           aria-label="New message"
-          className="flex-1 rounded-md border border-neutral-800 bg-neutral-900 px-3 py-2 text-sm text-neutral-100 outline-none focus:border-neutral-500"
+          className="min-w-0 flex-1 rounded-md border border-neutral-800 bg-neutral-900 px-3 py-2 text-sm text-neutral-100 outline-none focus:border-neutral-500"
         />
         <button
           type="button"
           onClick={() => void send()}
           disabled={sending || !input.trim()}
-          className="rounded-md bg-neutral-800 px-3 py-1.5 text-sm text-neutral-100 hover:bg-neutral-700 disabled:opacity-50"
+          className="min-h-11 shrink-0 rounded-md bg-neutral-800 px-3 py-1.5 text-sm text-neutral-100 hover:bg-neutral-700 disabled:opacity-50 sm:min-h-0"
         >
           {sending ? "Sending…" : "Send"}
         </button>
@@ -248,8 +251,8 @@ function DraftCard({
 
   return (
     <div className="mt-3 rounded-md border border-neutral-700 bg-neutral-950 p-3" data-testid="draft-card">
-      <div className="mb-1 flex items-center justify-between gap-2">
-        <h3 className="font-medium text-neutral-100" data-testid="draft-title">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="min-w-0 font-medium text-neutral-100" data-testid="draft-title">
           {draft.title}
         </h3>
         <span className={`shrink-0 text-xs ${RISK_STYLE[draft.riskLevel]}`}>{draft.riskLevel} risk</span>
@@ -289,7 +292,7 @@ function DraftCard({
           type="button"
           onClick={() => void onCreate()}
           disabled={pending}
-          className="rounded-md bg-emerald-800 px-3 py-1.5 text-sm text-emerald-50 hover:bg-emerald-700 disabled:opacity-50"
+          className="min-h-11 rounded-md bg-emerald-800 px-3 py-1.5 text-sm text-emerald-50 hover:bg-emerald-700 disabled:opacity-50 sm:min-h-0"
           data-testid="create-issue-button"
         >
           {pending ? "Creating…" : `Create in ${appKey}`}

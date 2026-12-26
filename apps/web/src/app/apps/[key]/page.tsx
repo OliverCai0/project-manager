@@ -29,19 +29,19 @@ export default async function AppPage({
   const issues = await listIssuesSafe(db, app.key, filters);
 
   return (
-    <main className="mx-auto max-w-5xl px-6 py-10">
+    <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-10">
       <div className="mb-2">
         <Link href="/" className="text-sm text-neutral-400 hover:text-neutral-100">
           ← All apps
         </Link>
       </div>
-      <header className="mb-6 flex items-baseline gap-3">
-        <h1 className="text-xl font-semibold text-neutral-100">{app.name}</h1>
+      <header className="mb-6 flex flex-wrap items-baseline gap-x-3 gap-y-2">
+        <h1 className="min-w-0 text-xl font-semibold text-neutral-100">{app.name}</h1>
         <span className="font-mono text-xs text-neutral-500">{app.key}</span>
         <span className="rounded bg-neutral-800 px-1.5 py-0.5 text-xs text-neutral-400">
           trust {app.trustLevel}
         </span>
-        <div className="ml-auto flex gap-2">
+        <div className="ml-auto flex flex-wrap gap-2">
           <Link
             href={`/apps/${app.key}/chat`}
             className="rounded-md border border-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-900"
