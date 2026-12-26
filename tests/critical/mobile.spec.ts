@@ -9,7 +9,10 @@ import { expect, hasE2EDatabase, test } from "./fixtures";
 test.skip(!hasE2EDatabase, "needs a seeded local/CI database (DATABASE_URL) and the E2E test server");
 
 // Override just the viewport/UA for this file; the suite otherwise runs on the chromium project.
-test.use({ ...devices["iPhone 14"] });
+// iPhone 14 viewport/touch/UA emulated in Chromium — CI installs only Chromium, and the device
+// preset's defaultBrowserType would otherwise launch WebKit.
+const { defaultBrowserType: _webkit, ...iPhone14 } = devices["iPhone 14"];
+test.use(iPhone14);
 
 const unique = (s: string) => `${s} ${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
