@@ -17,33 +17,56 @@ supervise: heartbeat every 30s (5-min lease) · batch events · abort on lost le
    ```
 2. Env vars (all optional except the token):
 
-| Var                                        | Default                                  |                                                                               |
-| ------------------------------------------ | ---------------------------------------- | ----------------------------------------------------------------------------- |
-| `PM_API_URL`                               | prod URL                                 |                                                                               |
-| `PM_RUNNER_TOKEN` / `PM_RUNNER_TOKEN_FILE` | `~/.config/project-manager/runner.token` | principal must be `runner:<name>`                                             |
-| `PM_RUNNER_NAME`                           | hostname                                 | must match the token's principal suffix by convention                         |
-| `PM_APP_KEYS`                              | `PM`                                     | apps this runner serves                                                       |
-| `PM_REPOS`                                 | —                                        | `PM=/path/to/checkout` (required for non-noop executors)                      |
-| `PM_EXECUTOR`                              | `noop`                                   | `noop` (smoke test, fails runs on purpose) · `claude` (PM-15)                 |
-| `PM_MAX_CONCURRENT`                        | `1`                                      | parallel runs                                                                 |
-| `PM_POLL_INTERVAL_MS`                      | `30000`                                  |                                                                               |
-| `PM_KEEP_AWAKE`                            | `true`                                   | `caffeinate -i` only while a run is active (macOS)                            |
-| `PM_AUTO_MERGE`                            | `false`                                  | squash-merge approved, low-risk, green-check PRs (PM-25)                      |
-| `PM_MIN_AVAILABLE_GB`                      | `4`                                      | don't claim new work below this much available memory (0 disables)            |
-| `PM_MAX_OPEN_PRS`                          | `4`                                      | don't claim new work while ≥ this many agent PRs are open (PM-45, 0 disables) |
-| `PM_PREVIEW_SWEEP_INTERVAL_MS`             | `900000` (15 min)                        | how often to sweep stale Vercel preview deployments (PM-45, 0 disables)       |
-| `PM_VERCEL_PROJECT`                        | `project-manager`                        | Vercel project whose previews are swept (empty disables the sweep)            |
-| `PM_VERCEL_TEAM`                           | —                                        | Vercel team id/slug, if the project is team-scoped                            |
-| `PM_SELF_UPDATE_INTERVAL_MS`               | `900000` (15 min)                        | how often to check origin for runner changes while idle (PM-43, 0 disables)   |
+| Var                                        | Default                                        |                                                                               |
+| ------------------------------------------ | ---------------------------------------------- | ----------------------------------------------------------------------------- |
+| `PM_API_URL`                               | prod URL                                       |                                                                               |
+| `PM_RUNNER_TOKEN` / `PM_RUNNER_TOKEN_FILE` | `~/.config/project-manager/runner.token`       | principal must be `runner:<name>`                                             |
+| `PM_RUNNER_NAME`                           | hostname                                       | must match the token's principal suffix by convention                         |
+| `PM_APP_KEYS`                              | `PM`                                           | apps this runner serves                                                       |
+| `PM_REPOS`                                 | —                                              | `PM=/path/to/checkout` (required for non-noop executors)                      |
+| `PM_EXECUTOR`                              | `noop`                                         | `noop` (smoke test, fails runs on purpose) · `claude` (PM-15)                 |
+| `PM_MAX_CONCURRENT`                        | `1`                                            | parallel runs                                                                 |
+| `PM_POLL_INTERVAL_MS`                      | `30000`                                        |                                                                               |
+| `PM_KEEP_AWAKE`                            | `true`                                         | `caffeinate -i` only while a run is active (macOS)                            |
+| `PM_AUTO_MERGE`                            | `false`                                        | squash-merge approved, low-risk, green-check PRs (PM-25)                      |
+| `PM_MIN_AVAILABLE_GB`                      | `4`                                            | don't claim new work below this much available memory (0 disables)            |
+| `PM_MAX_OPEN_PRS`                          | `4`                                            | don't claim new work while ≥ this many agent PRs are open (PM-45, 0 disables) |
+| `PM_PREVIEW_SWEEP_INTERVAL_MS`             | `900000` (15 min)                              | how often to sweep stale Vercel preview deployments (PM-45, 0 disables)       |
+| `PM_VERCEL_PROJECT`                        | `project-manager`                              | Vercel project whose previews are swept (empty disables the sweep)            |
+| `PM_VERCEL_TEAM`                           | —                                              | Vercel team id/slug, if the project is team-scoped                            |
+| `PM_SELF_UPDATE_INTERVAL_MS`               | `900000` (15 min)                              | how often to check origin for runner changes while idle (PM-43, 0 disables)   |
+| `PM_CLAUDE_OAUTH_TOKEN_FILE`               | `~/.config/project-manager/claude-oauth.token` | long-lived Claude subscription token fallback, mode must be `0600` (PM-54)    |
 
 ## Claude executor (`PM_EXECUTOR=claude`)
 
 Pipeline per run: fresh worktree on `agent/<ref>-<run>` from `origin/main` → `claude -p` headless (stream-json → run events) → commit → protected-path check → **runner-executed** `pnpm install && pnpm validate` → push → `gh pr create` → **reviewer gate (PM-26)** → cleanup.
 
 - **Subscription only:** `ANTHROPIC_*` env vars are stripped from the agent's environment, and a run is refused if the CLI reports any API-key source. Log in once with `claude` → `/login`.
-- **Preflight:** before every claim the runner checks `claude auth status`. If the CLI is logged out it doesn't claim, so attempts aren't burned.
+- **Preflight:** before every claim the runner checks `claude auth status`. If the CLI is logged out (and no long-lived token below picks up the slack) it doesn't claim, so attempts aren't burned.
 - **Tool allowlist:** file read/edit, `pnpm`, `node`, read-only and commit `git`, and the PM MCP tools. `git push`, `gh`, `curl`, `rm -rf` and `sudo` are denied; the runner pushes and opens PRs.
 - **Secrets:** runner/API tokens and cloud credentials are stripped from every child process. The MCP config holding the agent token is written outside the worktree (0600) and deleted after the run.
+
+### Long-lived Claude auth (PM-54)
+
+The interactive CLI login (`claude` → `/login`) is keychain-backed and can be logged out by a macOS update, a `claude` version bump, or an accidental sign-out — silently stalling the runner until a human notices. A subscription OAuth token from `claude setup-token` survives all of that. Setup:
+
+1. `claude setup-token` and copy the printed token (starts `sk-ant-oat-...`).
+2. **Preferred — macOS Keychain:**
+
+   ```bash
+   security add-generic-password -a "$USER" -s pm-runner-claude-oauth-token -w '<token>' -U
+   ```
+3. **Or — token file** (only if you skip step 2):
+
+   ```bash
+   mkdir -p ~/.config/project-manager
+   echo '<token>' > ~/.config/project-manager/claude-oauth.token && chmod 600 $_
+   ```
+4. Restart the runner (or `launchctl kickstart -k`). Preflight now passes even if the interactive login is logged out.
+5. To rotate, repeat step 1–2/3 — the newest value wins, keychain first.
+
+The token is read fresh on every preflight/run, passed to the agent's child process as `CLAUDE_CODE_OAUTH_TOKEN`, and never logged, written to a worktree, or included in a run event. A token file with any mode other than `0600` is refused with an explicit preflight problem; an expired/invalid token (keychain or file) is reported as "token expired/invalid — run `claude setup-token`" instead of the generic "not logged in" message. `ANTHROPIC_*` stripping and the API-key-source refusal above still apply regardless of which auth path is used.
+
 - PRs are opened with your `gh` login for now (a GitHub App is tracked in PM-16).
 
 ### Reviewer gate (PM-26)

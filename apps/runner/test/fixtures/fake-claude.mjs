@@ -6,11 +6,15 @@ import { join } from "node:path";
 const args = process.argv.slice(2);
 const mode = process.env.FAKE_CLAUDE_MODE ?? "ok";
 const report = process.env.FAKE_CLAUDE_REPORT;
+const oauthToken = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+// A long-lived oauth token (PM-54) authenticates even while the interactive login is absent
+// ("logged-out"); "oauth-invalid" simulates a present-but-expired/invalid token that still fails.
+const loggedIn = mode === "oauth-invalid" ? false : mode !== "logged-out" || Boolean(oauthToken);
 
 if (args[0] === "auth" && args[1] === "status" && mode === "hang") {
   setTimeout(() => {}, 60_000); // simulates a pending keychain prompt
 } else if (args[0] === "auth" && args[1] === "status") {
-  console.log(JSON.stringify({ loggedIn: mode !== "logged-out", authMethod: "claude.ai" }));
+  console.log(JSON.stringify({ loggedIn, authMethod: oauthToken ? "oauth-token" : "claude.ai" }));
   process.exit(0);
 }
 
@@ -36,6 +40,8 @@ if (report) {
       cwd: process.cwd(),
       sawAnthropicKey: Object.keys(process.env).some((k) => k.startsWith("ANTHROPIC_")),
       sawRunnerToken: Boolean(process.env.PM_RUNNER_TOKEN),
+      sawOauthToken: Boolean(oauthToken),
+      sawEnvScrub: process.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB === "1",
       mcp,
     }),
   );
@@ -49,7 +55,7 @@ out({
   tools: ["Read"],
 });
 
-if (mode === "logged-out") {
+if (!loggedIn) {
   out({
     type: "assistant",
     message: { model: "<synthetic>", content: [{ type: "text", text: "Not logged in · Please run /login" }] },

@@ -229,6 +229,8 @@ describe("claude executor (fake claude binary + real git)", () => {
     process.env.FAKE_CLAUDE_REPORT = report;
     process.env.ANTHROPIC_API_KEY = "sk-should-never-be-used";
     process.env.PM_RUNNER_TOKEN = "runner-secret";
+    // Hermetic: never let these tests see whatever is actually in the host's macOS keychain.
+    process.env.PM_SECURITY_BIN = "false";
     prs.length = 0;
     prComments.length = 0;
   });
@@ -241,6 +243,8 @@ describe("claude executor (fake claude binary + real git)", () => {
       "FAKE_CLAUDE_REVIEW_MODE",
       "ANTHROPIC_API_KEY",
       "PM_RUNNER_TOKEN",
+      "PM_SECURITY_BIN",
+      "PM_CLAUDE_OAUTH_TOKEN_FILE",
     ])
       delete process.env[k];
   });
@@ -419,6 +423,53 @@ describe("claude executor (fake claude binary + real git)", () => {
 
   it("preflight passes when logged in", async () => {
     expect(await preflight()).toBeNull();
+  });
+
+  it("long-lived oauth token file lets the run proceed while the interactive CLI login is absent, without the token value leaking into events/logs (PM-54)", async () => {
+    const tokenPath = join(workRoot, "..", "claude-oauth.token");
+    const tokenValue = "sk-ant-oat-super-secret-oauth-token-value";
+    await writeFile(tokenPath, `${tokenValue}\n`, { mode: 0o600 });
+    process.env.FAKE_CLAUDE_MODE = "logged-out"; // interactive CLI login is absent
+    process.env.PM_CLAUDE_OAUTH_TOKEN_FILE = tokenPath;
+
+    expect(await preflight()).toBeNull();
+
+    const { c, events } = ctx();
+    const result = await executor()(c);
+    expect(result.status).toBe("succeeded");
+
+    const r = JSON.parse(readFileSync(report, "utf8"));
+    expect(r.sawOauthToken).toBe(true); // child env carried CLAUDE_CODE_OAUTH_TOKEN
+    expect(r.sawAnthropicKey).toBe(false); // ANTHROPIC_* is still stripped
+    expect(r.sawEnvScrub).toBe(true); // agent's own subprocesses can't read the token
+
+    const captured =
+      JSON.stringify(events) + JSON.stringify(r) + (result.error ?? "") + (result.summary ?? "");
+    expect(captured).not.toContain(tokenValue);
+  });
+
+  it("refuses a claude oauth token file whose mode isn't 0600, with a clear preflight problem (PM-54)", async () => {
+    const tokenPath = join(workRoot, "..", "claude-oauth.token");
+    await writeFile(tokenPath, "sk-ant-oat-whatever\n", { mode: 0o644 });
+    process.env.FAKE_CLAUDE_MODE = "logged-out";
+    process.env.PM_CLAUDE_OAUTH_TOKEN_FILE = tokenPath;
+
+    const problem = await preflight();
+    expect(problem).toContain("0600");
+    expect(problem).toContain(tokenPath);
+    expect(problem).not.toContain("sk-ant-oat-whatever");
+  });
+
+  it("reports a clear, owner-actionable problem when a configured oauth token is expired/invalid (PM-54)", async () => {
+    const tokenPath = join(workRoot, "..", "claude-oauth.token");
+    await writeFile(tokenPath, "sk-ant-oat-expired\n", { mode: 0o600 });
+    process.env.FAKE_CLAUDE_MODE = "oauth-invalid";
+    process.env.PM_CLAUDE_OAUTH_TOKEN_FILE = tokenPath;
+
+    const problem = await preflight();
+    expect(problem).toContain("token expired/invalid");
+    expect(problem).toContain("claude setup-token");
+    expect(problem).not.toContain("sk-ant-oat-expired");
   });
 
   it("worker prompt uses only the accepted north star, ignoring a newer draft (PM-48)", async () => {
