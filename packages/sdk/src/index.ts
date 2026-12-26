@@ -11,6 +11,8 @@ import type {
   ProposedAction,
   ResolvedAgentProfile,
   RiskLevel,
+  RunnerCommand,
+  RunnerEventInput,
   RunnerStatsInput as RunnerStats,
   TrustLevel,
   UpdateAppInput,
@@ -21,6 +23,8 @@ export type {
   IssueDraft,
   ProposedAction,
   ResolvedAgentProfile,
+  RunnerCommand,
+  RunnerEventInput as RunnerHeartbeatEventInput,
   RunnerStatsInput as RunnerStats,
 } from "@pm/shared";
 
@@ -338,12 +342,20 @@ export class PmClient {
     version?: string;
     stats?: RunnerStats;
     lastPreflightProblem?: string | null;
+    /** Acknowledges a command delivered by a previous heartbeat response (PM-57). */
+    ack?: RunnerCommand;
+    /** Structured events to append to this runner's event feed (PM-57); redacted server-side. */
+    events?: RunnerEventInput[];
   }) {
-    return this.req<{ runner: unknown; paused: boolean; reason?: string }>(
-      "POST",
-      "/runners/heartbeat",
-      input,
-    );
+    return this.req<{
+      runner: unknown;
+      paused: boolean;
+      reason?: string;
+      /** Owner-requested: finish the current run, claim nothing new (PM-57). */
+      draining: boolean;
+      /** A command awaiting acknowledgement, or null (PM-57). */
+      command: { type: RunnerCommand; issuedAt: string | null } | null;
+    }>("POST", "/runners/heartbeat", input);
   }
   getPause() {
     return this.req<{ paused: boolean; reason?: string }>("GET", "/settings/pause");

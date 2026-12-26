@@ -231,6 +231,21 @@ export const RunnerStatsInput = z.object({
 });
 export type RunnerStatsInput = z.infer<typeof RunnerStatsInput>;
 
+/** One-shot remote controls delivered via the heartbeat response (PM-57). */
+export const RUNNER_COMMANDS = ["drain", "resume", "restart", "update_now"] as const;
+export const RunnerCommand = z.enum(RUNNER_COMMANDS);
+export type RunnerCommand = z.infer<typeof RunnerCommand>;
+
+export const IssueRunnerCommandInput = z.object({ command: RunnerCommand });
+export type IssueRunnerCommandInput = z.infer<typeof IssueRunnerCommandInput>;
+
+/** Structured runner lifecycle event (PM-57): type + message only, no raw stdout or data payload. */
+export const RunnerEventInput = z.object({
+  type: z.enum(["gate", "command", "update"]),
+  message: z.string().max(2000),
+});
+export type RunnerEventInput = z.infer<typeof RunnerEventInput>;
+
 export const RunnerHeartbeatInput = z.object({
   name: RunnerName,
   hostname: z.string().max(255).optional(),
@@ -239,6 +254,10 @@ export const RunnerHeartbeatInput = z.object({
   stats: RunnerStatsInput.optional(),
   /** Reason the last preflight health check failed (e.g. CLI not logged in), or null if healthy. */
   lastPreflightProblem: z.string().max(2000).nullable().optional(),
+  /** Acknowledges a command delivered by a previous heartbeat response (PM-57). */
+  ack: RunnerCommand.optional(),
+  /** Structured events to append to this runner's event feed (PM-57); redacted server-side. */
+  events: z.array(RunnerEventInput).max(20).optional(),
 });
 export type RunnerHeartbeatInput = z.infer<typeof RunnerHeartbeatInput>;
 
@@ -313,6 +332,48 @@ const INFRA_ERROR =
 
 export function isInfraError(text: string): boolean {
   return isAuthError(text) || INFRA_ERROR.test(text);
+}
+
+// ---------- Secret redaction (PM-57) ----------
+
+/**
+ * Patterns matching common secret/token shapes, so runner events shown in the UI never leak a
+ * credential even if one ends up in a gate problem or command message. Applied server-side before
+ * a runner event is stored (defense in depth; the runner itself should never send raw secrets).
+ */
+const SECRET_PATTERNS: RegExp[] = [
+  /pm_[A-Za-z0-9_-]{20,}/g, // this app's own API tokens
+  /sk-ant-[A-Za-z0-9_-]{10,}/g, // Anthropic API keys
+  /sk-[A-Za-z0-9]{20,}/g, // generic OpenAI-style secret keys
+  /gh[ps]_[A-Za-z0-9]{30,}/g, // GitHub personal access tokens
+  /github_pat_[A-Za-z0-9_]{20,}/g,
+  /xox[baprs]-[A-Za-z0-9-]{10,}/g, // Slack tokens
+  /AKIA[0-9A-Z]{12,}/g, // AWS access key id
+  /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, // JWT
+  /Bearer\s+[A-Za-z0-9._-]{10,}/gi,
+];
+
+export function redactSecrets(text: string): string {
+  let out = text;
+  for (const re of SECRET_PATTERNS) out = out.replace(re, "[redacted]");
+  return out;
+}
+
+// ---------- Runner status (PM-57) ----------
+
+export const RUNNER_STATUSES = ["online", "stale", "offline"] as const;
+export type RunnerStatus = (typeof RUNNER_STATUSES)[number];
+
+/** A runner is "online" if it heartbeated within this window (daemon beats every ~30s). */
+export const RUNNER_ONLINE_WINDOW_MS = 2 * 60_000;
+/** Between online and this window it's "stale" (missed a few heartbeats); beyond it, "offline". */
+export const RUNNER_STALE_WINDOW_MS = 10 * 60_000;
+
+export function runnerStatus(lastHeartbeatAt: Date | string, now = Date.now()): RunnerStatus {
+  const age = now - new Date(lastHeartbeatAt).getTime();
+  if (age < RUNNER_ONLINE_WINDOW_MS) return "online";
+  if (age < RUNNER_STALE_WINDOW_MS) return "stale";
+  return "offline";
 }
 
 // ---------- Agent profiles & routing rules (PM-38) ----------
