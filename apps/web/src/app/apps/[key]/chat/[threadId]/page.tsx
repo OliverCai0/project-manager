@@ -2,7 +2,12 @@ import { ApiError, getAppByKey, getChatThread, listChatMessages, listRunners } f
 import { getDb } from "@pm/db";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { createIssueFromDraftAction, postMessageAction } from "@/app/actions/chat";
+import {
+  confirmChatActionAction,
+  createIssueFromDraftAction,
+  postMessageAction,
+  rejectChatActionAction,
+} from "@/app/actions/chat";
 import { getOwnerLogin } from "@/auth";
 import { ChatPanel } from "@/components/chat-panel";
 import type { ChatMessageDto, ChatThreadDto } from "@/lib/chat-stream";
@@ -47,6 +52,20 @@ export default async function ChatThreadPage({
     draft: m.draft,
     draftStatus: m.draftStatus,
     draftIssueRef: m.draftIssueRef,
+    actions: m.actions.map((a) => ({
+      id: a.id,
+      threadId: a.threadId,
+      messageId: a.messageId,
+      action: a.action,
+      status: a.status,
+      resultRef: a.resultRef,
+      resultSummary: a.resultSummary,
+      executedBy: a.executedBy,
+      executedAt: a.executedAt?.toISOString() ?? null,
+      createdBy: a.createdBy,
+      createdAt: a.createdAt.toISOString(),
+      updatedAt: a.updatedAt.toISOString(),
+    })),
     createdBy: m.createdBy,
     createdAt: m.createdAt.toISOString(),
   }));
@@ -73,6 +92,8 @@ export default async function ChatThreadPage({
         anyRunnerOnline={anyRunnerOnline}
         postMessage={postMessageAction}
         createIssueFromDraft={createIssueFromDraftAction}
+        confirmChatAction={confirmChatActionAction}
+        rejectChatAction={rejectChatActionAction}
       />
     </main>
   );

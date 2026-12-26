@@ -1,11 +1,16 @@
 /**
- * Runner-side chat loop (PM-42): polls for a chat thread awaiting a reply, drafts the next turn
- * with the local model (falling back to `claude -p`), and posts it back. A thin, isolated loop —
- * mirrors `runPreviewSweepLoop`'s shape — so it can't interfere with the coding-run claim loop in
- * `runner.ts`; `memoryGuardProblem` (reused from PM-40) keeps the local model off whenever a
- * coding run is active or memory is tight, falling back to the subscription instead.
+ * Runner-side chat loop (PM-42/PM-56): polls for a chat thread awaiting a reply, answers it, and
+ * posts the reply back. A thin, isolated loop — mirrors `runPreviewSweepLoop`'s shape — so it
+ * can't interfere with the coding-run claim loop in `runner.ts`.
+ *
+ * Answer chain (PM-56): `claude -p` connected to the PM MCP server over a read-only chat token
+ * (live data + proposed actions) is tried first; if it's unavailable or errors, this falls back
+ * to the local model (falling back in turn to a one-shot `claude -p`, PM-40/PM-42).
+ * `memoryGuardProblem` (PM-40) keeps the local model off whenever a coding run is active or
+ * memory is tight.
  */
 
+import { chatReplyViaClaudeMcp } from "./llm/chat-claude-mcp";
 import { type ChatContext, type ChatReplyResult, draftChatReply } from "./llm/chat-reply";
 import { chatReplyViaClaude } from "./llm/claude-fallback";
 import type { LocalModelConfig } from "./llm/local";
@@ -25,7 +30,13 @@ export interface ChatPollOptions {
   idleIntervalMs?: number;
   /** Stop after this many iterations (tests). */
   maxIterations?: number;
-  /** Defaults to the local model (falling back to `claude -p`). Overridable for tests. */
+  /** PM-56: base URL + read-only token for the primary claude-MCP answer path. Without a token,
+   * that path is skipped and the local-model chain (unchanged from PM-42) answers directly. */
+  apiUrl?: string;
+  chatMcpToken?: string;
+  /** Scratch dir for the claude-MCP call's temporary (never committed) MCP config file. */
+  workRoot?: string;
+  /** Defaults to the answer chain described above. Overridable for tests. */
   answer?: (conversation: ChatMessage[], context: ChatContext) => Promise<ChatReplyResult>;
 }
 
@@ -57,12 +68,32 @@ export async function runChatPollLoop(opts: ChatPollOptions): Promise<void> {
   const { api, log, signal } = opts;
   const activeIntervalMs = opts.activeIntervalMs ?? 1500;
   const idleIntervalMs = opts.idleIntervalMs ?? 20_000;
+  const localChain = (conversation: ChatMessage[], context: ChatContext) =>
+    draftChatReply(conversation, context, opts.modelConfig, {
+      fallback: (conv, system) => chatReplyViaClaude(conv, system),
+    });
   const answer =
     opts.answer ??
-    ((conversation: ChatMessage[], context: ChatContext) =>
-      draftChatReply(conversation, context, opts.modelConfig, {
-        fallback: (conv, system) => chatReplyViaClaude(conv, system),
-      }));
+    (async (conversation: ChatMessage[], context: ChatContext): Promise<ChatReplyResult> => {
+      if (!opts.chatMcpToken || !opts.apiUrl || !opts.workRoot) return localChain(conversation, context);
+      try {
+        const mcpReply = await chatReplyViaClaudeMcp(
+          conversation,
+          context,
+          opts.apiUrl,
+          opts.chatMcpToken,
+          opts.workRoot,
+        );
+        return {
+          reply: { message: mcpReply.message, draft: null, actions: mcpReply.actions },
+          source: "claude_mcp",
+        };
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        const fallbackResult = await localChain(conversation, context);
+        return { ...fallbackResult, reason };
+      }
+    });
   let iterations = 0;
   let lastError: string | null = null;
 
@@ -84,11 +115,13 @@ export async function runChatPollLoop(opts: ChatPollOptions): Promise<void> {
           source: result.source,
           model: result.model,
           hasDraft: !!result.reply.draft,
+          actionCount: result.reply.actions?.length ?? 0,
         });
         await api.postChatMessage(claim.thread.id, {
           role: "assistant",
           content: result.reply.message,
           draft: result.reply.draft ?? undefined,
+          actions: result.reply.actions?.length ? result.reply.actions : undefined,
         });
         continue; // drain any backlog immediately, no sleep
       }

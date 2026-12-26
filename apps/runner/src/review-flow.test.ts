@@ -81,6 +81,7 @@ describe("review flow against the real API (in-process)", () => {
       ollamaUrl: "",
       chatPollActiveMs: 1500,
       chatPollIdleMs: 20_000,
+      chatMcpToken: "",
     };
 
     const merged: string[] = [];

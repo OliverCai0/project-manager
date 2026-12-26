@@ -103,6 +103,9 @@ async function main() {
       signal: controller.signal,
       activeIntervalMs: config.chatPollActiveMs,
       idleIntervalMs: config.chatPollIdleMs,
+      apiUrl: config.apiUrl,
+      chatMcpToken: config.chatMcpToken,
+      workRoot: config.workRoot,
     });
   }
 

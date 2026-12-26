@@ -1,4 +1,20 @@
-import type { ChatThreadStatus, DraftStatus, IssueDraft } from "@pm/shared";
+import type { ChatActionStatus, ChatThreadStatus, DraftStatus, IssueDraft, ProposedAction } from "@pm/shared";
+
+/** A proposed action (PM-56) as returned by the API, dates serialized to ISO strings. */
+export interface ChatActionDto {
+  id: string;
+  threadId: string;
+  messageId: number;
+  action: ProposedAction;
+  status: ChatActionStatus;
+  resultRef: string | null;
+  resultSummary: string | null;
+  executedBy: string | null;
+  executedAt: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
 /** Chat message as returned by the API, dates serialized to ISO strings. */
 export interface ChatMessageDto {
@@ -9,6 +25,7 @@ export interface ChatMessageDto {
   draft: IssueDraft | null;
   draftStatus: DraftStatus | null;
   draftIssueRef: string | null;
+  actions: ChatActionDto[];
   createdBy: string;
   createdAt: string;
 }

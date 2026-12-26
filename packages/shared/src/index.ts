@@ -544,6 +544,11 @@ export const CreateChatMessageInput = z.object({
   content: z.string().min(1).max(50_000),
   /** Only valid on an assistant message proposing a structured issue draft. */
   draft: IssueDraftSchema.optional(),
+  /** Only valid on an assistant message (PM-56): structured actions for the owner to confirm. */
+  actions: z
+    .array(z.lazy(() => ProposedActionSchema))
+    .max(5)
+    .optional(),
 });
 export type CreateChatMessageInput = z.infer<typeof CreateChatMessageInput>;
 
@@ -563,3 +568,54 @@ export const ClaimChatThreadInput = z.object({
   appKeys: z.array(AppKey).min(1).max(50),
 });
 export type ClaimChatThreadInput = z.infer<typeof ClaimChatThreadInput>;
+
+// ---------- Chat proposed actions (PM-56) ----------
+
+/**
+ * Structured changes the chat assistant can propose but never apply itself. The owner confirms
+ * each one explicitly; the server then executes it as `user:<login>` via the same services used
+ * everywhere else. `update_issue` excludes `attemptCount` — that has its own `reset_attempts` kind
+ * so the UI can label it plainly. Nothing here spends money (that's always a separate proposal).
+ */
+export const PROPOSED_ACTION_KINDS = [
+  "update_issue",
+  "add_comment",
+  "create_issue",
+  "reset_attempts",
+  "set_runner_pause",
+] as const;
+export type ProposedActionKind = (typeof PROPOSED_ACTION_KINDS)[number];
+
+const IssueRef = z.string().min(1).max(50);
+
+export const ProposedActionSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("update_issue"),
+    ref: IssueRef,
+    fields: UpdateIssueInput.omit({ attemptCount: true }),
+  }),
+  z.object({
+    kind: z.literal("add_comment"),
+    ref: IssueRef,
+    body: z.string().min(1).max(10_000),
+  }),
+  z.object({
+    kind: z.literal("create_issue"),
+    draft: IssueDraftSchema,
+  }),
+  z.object({
+    kind: z.literal("reset_attempts"),
+    ref: IssueRef,
+  }),
+  z.object({
+    kind: z.literal("set_runner_pause"),
+    paused: z.boolean(),
+    reason: z.string().max(500).optional(),
+  }),
+]);
+export type ProposedAction = z.infer<typeof ProposedActionSchema>;
+
+/** Lifecycle of a proposed action: confirmed exactly once, or rejected, by the owner. */
+export const CHAT_ACTION_STATUSES = ["proposed", "executed", "rejected"] as const;
+export const ChatActionStatus = z.enum(CHAT_ACTION_STATUSES);
+export type ChatActionStatus = z.infer<typeof ChatActionStatus>;

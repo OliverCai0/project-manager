@@ -6,15 +6,19 @@ export { listIssueActivity } from "./services/activity";
 export { type AlertDto, checkAlerts, countUndelivered, listAlerts, notifierFromEnv } from "./services/alerts";
 export { getAppByKey, listApps } from "./services/apps";
 export {
+  type ChatActionDto,
   type ChatMessageDto,
   type ChatThreadDto,
+  type ConfirmActionResult,
   claimChatThread,
+  confirmChatAction,
   createChatThread,
   createIssueFromDraft,
   getChatThread,
   listChatMessages,
   listChatThreads,
   postChatMessage,
+  rejectChatAction,
   setChatThreadActive,
 } from "./services/chat";
 export {

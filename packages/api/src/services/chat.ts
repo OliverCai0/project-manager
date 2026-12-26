@@ -4,12 +4,23 @@
  * is created until the owner confirms via `createIssueFromDraft` — see that function for the
  * confirmation gate.
  */
-import { apps, type ChatMessage, type ChatThread, chatMessages, chatThreads, type Db, issues } from "@pm/db";
+import {
+  apps,
+  type ChatAction,
+  type ChatMessage,
+  type ChatThread,
+  chatActions,
+  chatMessages,
+  chatThreads,
+  type Db,
+  issues,
+} from "@pm/db";
 import {
   CHAT_ACTIVE_WINDOW_MS,
   type ClaimChatThreadInput,
   type CreateChatMessageInput,
   type CreateChatThreadInput,
+  type ProposedAction,
   parseIssueRef,
   type SetChatThreadActiveInput,
   toCreateIssueInput,
@@ -17,10 +28,12 @@ import {
 import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { ApiError, badRequest, conflict, notFound } from "../errors";
 import { getAppByKey } from "./apps";
-import { addDependency, createIssue, type IssueDto, resolveIssue } from "./issues";
+import { addComment, addDependency, createIssue, type IssueDto, resolveIssue, updateIssue } from "./issues";
+import { setPauseState } from "./runs";
 
 export type ChatThreadDto = ChatThread & { appKey: string };
-export type ChatMessageDto = ChatMessage;
+export type ChatActionDto = ChatAction;
+export type ChatMessageDto = ChatMessage & { actions: ChatActionDto[] };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -66,6 +79,24 @@ export async function getChatThread(db: Db, id: string): Promise<ChatThreadDto> 
   return toThreadDto(row.thread, row.appKey);
 }
 
+/** Attach each message's proposed actions (PM-56), in a single extra query. */
+async function attachActions(db: Db, messages: ChatMessage[]): Promise<ChatMessageDto[]> {
+  if (!messages.length) return [];
+  const ids = messages.map((m) => m.id);
+  const rows = await db
+    .select()
+    .from(chatActions)
+    .where(inArray(chatActions.messageId, ids))
+    .orderBy(asc(chatActions.createdAt));
+  const byMessage = new Map<number, ChatActionDto[]>();
+  for (const row of rows) {
+    const list = byMessage.get(row.messageId) ?? [];
+    list.push(row);
+    byMessage.set(row.messageId, list);
+  }
+  return messages.map((m) => ({ ...m, actions: byMessage.get(m.id) ?? [] }));
+}
+
 export async function listChatMessages(
   db: Db,
   threadId: string,
@@ -73,18 +104,20 @@ export async function listChatMessages(
   limit = 500,
 ): Promise<ChatMessageDto[]> {
   await getChatThread(db, threadId); // 404 for unknown thread
-  return db
+  const rows = await db
     .select()
     .from(chatMessages)
     .where(and(eq(chatMessages.threadId, threadId), gt(chatMessages.id, afterId)))
     .orderBy(asc(chatMessages.id))
     .limit(limit);
+  return attachActions(db, rows);
 }
 
 /**
  * Post one message. A `user` message can only come from the owner (a `user:` principal) and
  * marks the thread `awaiting_reply`; an `assistant` message can only come from an agent/runner
- * principal and clears that status. Only an assistant message may carry a draft.
+ * principal and clears that status. Only an assistant message may carry a draft or proposed
+ * actions (PM-56) — structured changes the owner must separately confirm via `confirmChatAction`.
  */
 export async function postChatMessage(
   db: Db,
@@ -102,6 +135,9 @@ export async function postChatMessage(
   }
   if (input.role === "user" && input.draft) {
     throw badRequest("Only an assistant message can carry a draft");
+  }
+  if (input.role === "user" && input.actions?.length) {
+    throw badRequest("Only an assistant message can carry proposed actions");
   }
 
   return db.transaction(async (tx) => {
@@ -124,7 +160,21 @@ export async function postChatMessage(
         answeringUntil: null,
       })
       .where(eq(chatThreads.id, thread.id));
-    return message;
+    let actions: ChatActionDto[] = [];
+    if (input.actions?.length) {
+      actions = await tx
+        .insert(chatActions)
+        .values(
+          input.actions.map((action) => ({
+            threadId: thread.id,
+            messageId: message.id,
+            action,
+            createdBy: actor,
+          })),
+        )
+        .returning();
+    }
+    return { ...message, actions };
   });
 }
 
@@ -198,11 +248,12 @@ export async function claimChatThread(db: Db, input: ClaimChatThreadInput): Prom
 
   if (!claimed) return { thread: null, messages: [], chatActive };
   const appKey = appRows.find((a) => a.id === claimed.appId)?.key ?? "";
-  const messages = await db
+  const rows = await db
     .select()
     .from(chatMessages)
     .where(eq(chatMessages.threadId, claimed.id))
     .orderBy(asc(chatMessages.id));
+  const messages = await attachActions(db, rows);
   return { thread: toThreadDto(claimed, appKey), messages, chatActive };
 }
 
@@ -281,5 +332,123 @@ export async function createIssueFromDraft(
     await tx.update(chatMessages).set({ draftIssueRef: issue.ref }).where(eq(chatMessages.id, message.id));
 
     return { issue, dependenciesAdded, dependenciesUnresolved };
+  });
+}
+
+type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+/** Runs the real mutation behind a proposed action, via the exact services used everywhere else. */
+async function executeProposedAction(
+  tx: Tx,
+  actor: string,
+  threadAppKey: string,
+  action: ProposedAction,
+): Promise<{ ref?: string; summary: string }> {
+  switch (action.kind) {
+    case "update_issue": {
+      const issue = await updateIssue(tx, actor, action.ref, action.fields);
+      return { ref: issue.ref, summary: `Updated ${issue.ref}` };
+    }
+    case "add_comment": {
+      await addComment(tx, actor, action.ref, { body: action.body });
+      return { ref: action.ref, summary: `Commented on ${action.ref}` };
+    }
+    case "create_issue": {
+      const issue = await createIssue(tx, actor, threadAppKey, toCreateIssueInput(action.draft));
+      return { ref: issue.ref, summary: `Created ${issue.ref}` };
+    }
+    case "reset_attempts": {
+      const issue = await resolveIssue(tx, action.ref);
+      const unblock = issue.state === "blocked";
+      await updateIssue(tx, actor, action.ref, {
+        attemptCount: 0,
+        ...(unblock ? { state: "todo" as const, assignee: null } : {}),
+      });
+      await addComment(tx, actor, action.ref, {
+        body: `Owner reset runner attempts (${issue.attemptCount} → 0)${
+          unblock ? " and moved the issue from blocked back to todo" : ""
+        } via chat.`,
+      });
+      return { ref: action.ref, summary: `Reset attempts on ${action.ref}` };
+    }
+    case "set_runner_pause": {
+      const state = await setPauseState(tx, actor, { paused: action.paused, reason: action.reason });
+      return {
+        summary: state.paused
+          ? `Paused runners${state.reason ? `: ${state.reason}` : ""}`
+          : "Resumed runners",
+      };
+    }
+  }
+}
+
+export interface ConfirmActionResult {
+  action: ChatActionDto;
+  /** True when this call found the action already executed (e.g. a concurrent click) and did
+   * nothing further — same outcome, no duplicate mutation. */
+  alreadyExecuted: boolean;
+}
+
+/**
+ * The owner confirms a proposed action (PM-56). Restricted to a `user:` principal, like
+ * `createIssueFromDraft`. The claim (flip `proposed` → `executed`) and the real mutation run in
+ * one transaction: a second, concurrent confirm blocks on the row lock, then finds `status` is no
+ * longer `proposed` and returns the already-executed row instead of running the mutation again —
+ * so confirming an action executes it exactly once no matter how many times it's clicked.
+ */
+export async function confirmChatAction(
+  db: Db,
+  actor: string,
+  actionId: string,
+): Promise<ConfirmActionResult> {
+  if (!actor.startsWith("user:")) {
+    throw new ApiError(403, "forbidden", "Only the owner can confirm a proposed action");
+  }
+  if (!UUID_RE.test(actionId)) throw badRequest(`Invalid action id: ${actionId}`);
+
+  return db.transaction(async (tx) => {
+    const [claimed] = await tx
+      .update(chatActions)
+      .set({ status: "executed", executedBy: actor, executedAt: new Date() })
+      .where(and(eq(chatActions.id, actionId), eq(chatActions.status, "proposed")))
+      .returning();
+
+    if (!claimed) {
+      const [existing] = await tx.select().from(chatActions).where(eq(chatActions.id, actionId)).limit(1);
+      if (!existing) throw notFound(`Proposed action ${actionId}`);
+      if (existing.status === "rejected") throw conflict("This proposal was already rejected");
+      return { action: existing, alreadyExecuted: true };
+    }
+
+    const thread = await getChatThread(tx, claimed.threadId);
+    const outcome = await executeProposedAction(tx, actor, thread.appKey, claimed.action);
+    const [updated] = await tx
+      .update(chatActions)
+      .set({ resultRef: outcome.ref ?? null, resultSummary: outcome.summary })
+      .where(eq(chatActions.id, claimed.id))
+      .returning();
+    return { action: updated ?? claimed, alreadyExecuted: false };
+  });
+}
+
+/** The owner rejects a proposed action (PM-56): leaves all data unchanged. Idempotent. */
+export async function rejectChatAction(db: Db, actor: string, actionId: string): Promise<ChatActionDto> {
+  if (!actor.startsWith("user:")) {
+    throw new ApiError(403, "forbidden", "Only the owner can reject a proposed action");
+  }
+  if (!UUID_RE.test(actionId)) throw badRequest(`Invalid action id: ${actionId}`);
+
+  return db.transaction(async (tx) => {
+    const [rejected] = await tx
+      .update(chatActions)
+      .set({ status: "rejected", executedBy: actor, executedAt: new Date() })
+      .where(and(eq(chatActions.id, actionId), eq(chatActions.status, "proposed")))
+      .returning();
+    if (rejected) return rejected;
+
+    const [existing] = await tx.select().from(chatActions).where(eq(chatActions.id, actionId)).limit(1);
+    if (!existing) throw notFound(`Proposed action ${actionId}`);
+    if (existing.status === "executed") throw conflict("This proposal was already executed");
+    return existing; // already rejected
   });
 }

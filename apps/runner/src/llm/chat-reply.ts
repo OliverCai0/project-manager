@@ -3,7 +3,7 @@
  * question (no draft yet, `draft: null`) or a short reply plus a structured issue draft. Uses the
  * same local-model-first / `claude -p` fallback chain as PM-40's issue drafting.
  */
-import { IssueDraftSchema } from "@pm/shared";
+import { IssueDraftSchema, type ProposedAction } from "@pm/shared";
 import { z } from "zod";
 import { capMaxLength } from "./issue-draft";
 import { type LocalClientDeps, type LocalModelConfig, memoryGuardProblem } from "./local";
@@ -54,14 +54,15 @@ export interface ChatReplyDeps
   fallback: (conversation: ChatMessage[], system: string) => Promise<ChatReply>;
 }
 
-export type ChatReplySource = "local" | "fallback";
+export type ChatReplySource = "claude_mcp" | "local" | "fallback";
 
 export interface ChatReplyResult {
-  reply: ChatReply;
+  /** `actions` is only ever set when source is "claude_mcp" (PM-56) — local/fallback only draft. */
+  reply: ChatReply & { actions?: ProposedAction[] };
   source: ChatReplySource;
   model?: string;
   latencyMs?: number;
-  /** Present when source is "fallback": why the local model wasn't used. */
+  /** Present when source is "fallback"/"local" after claude_mcp failed: why it wasn't used. */
   reason?: string;
 }
 

@@ -49,6 +49,11 @@ export interface RunnerConfig {
   chatPollActiveMs: number;
   /** Chat poll cadence otherwise. */
   chatPollIdleMs: number;
+  /**
+   * Read-only token for the chat assistant's PM MCP connection (PM-56; principal e.g.
+   * `agent:chat`, scopes=["read"] only). Without it, chat falls straight to the local model.
+   */
+  chatMcpToken: string;
 }
 
 const CONFIG_DIR = join(homedir(), ".config", "project-manager");
@@ -68,7 +73,8 @@ function readSecretFile(path: string): string {
  *   PM_WORK_ROOT, PM_MAX_CONCURRENT, PM_POLL_INTERVAL_MS, PM_AGENT, PM_EXECUTOR, PM_AUTO_MERGE,
  *   PM_MAX_OPEN_PRS, PM_PREVIEW_SWEEP_INTERVAL_MS, PM_VERCEL_PROJECT, PM_VERCEL_TEAM,
  *   PM_SELF_UPDATE_INTERVAL_MS,
- *   PM_CHAT_ENABLED, PM_OLLAMA_URL, PM_CHAT_POLL_ACTIVE_MS, PM_CHAT_POLL_IDLE_MS
+ *   PM_CHAT_ENABLED, PM_OLLAMA_URL, PM_CHAT_POLL_ACTIVE_MS, PM_CHAT_POLL_IDLE_MS,
+ *   PM_CHAT_MCP_TOKEN or PM_CHAT_MCP_TOKEN_FILE (default ~/.config/project-manager/chat-mcp.token)
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   const tokenFile = env.PM_RUNNER_TOKEN_FILE ?? join(CONFIG_DIR, "runner.token");
@@ -80,6 +86,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   }
   const agentToken =
     env.PM_AGENT_TOKEN ?? readSecretFile(env.PM_AGENT_TOKEN_FILE ?? join(CONFIG_DIR, "agent-worker.token"));
+  const chatMcpToken =
+    env.PM_CHAT_MCP_TOKEN ?? readSecretFile(env.PM_CHAT_MCP_TOKEN_FILE ?? join(CONFIG_DIR, "chat-mcp.token"));
   const cfg: RunnerConfig = {
     apiUrl: env.PM_API_URL ?? "https://project-manager-gamma-ten.vercel.app",
     token,
@@ -115,6 +123,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     ollamaUrl: env.PM_OLLAMA_URL ?? "http://localhost:11434",
     chatPollActiveMs: Math.max(250, Number(env.PM_CHAT_POLL_ACTIVE_MS ?? 1500) || 1500),
     chatPollIdleMs: Math.max(1000, Number(env.PM_CHAT_POLL_IDLE_MS ?? 20_000) || 20_000),
+    chatMcpToken,
   };
   return cfg;
 }

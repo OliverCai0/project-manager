@@ -21,6 +21,7 @@ function fakeApi(over: Partial<RunnerApi> = {}): RunnerApi {
       draft: null,
       draftStatus: null,
       draftIssueRef: null,
+      actions: [],
       createdBy: "agent:worker",
       createdAt: new Date().toISOString(),
     }),
@@ -77,6 +78,7 @@ describe("runChatPollLoop", () => {
               draft: null,
               draftStatus: null,
               draftIssueRef: null,
+              actions: [],
               createdBy: "user:owner",
               createdAt: new Date().toISOString(),
             },
@@ -94,6 +96,7 @@ describe("runChatPollLoop", () => {
           draft: null,
           draftStatus: null,
           draftIssueRef: null,
+          actions: [],
           createdBy: "agent:worker",
           createdAt: new Date().toISOString(),
         };

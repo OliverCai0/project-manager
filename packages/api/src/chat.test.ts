@@ -288,3 +288,128 @@ describe("chat active window and runner claim", () => {
     ).toBe(403);
   });
 });
+
+describe("chat proposed actions (PM-56)", () => {
+  async function proposeOn(threadId: string, action: Record<string, unknown>) {
+    const res = await call(
+      "POST",
+      `/chat/threads/${threadId}/messages`,
+      { role: "assistant", content: "here's what I found", actions: [action] },
+      "agent",
+    );
+    expect(res.status).toBe(201);
+    expect(res.body.actions).toHaveLength(1);
+    expect(res.body.actions[0].status).toBe("proposed");
+    return res.body.actions[0].id as string;
+  }
+
+  it("renders as a proposed action; nothing changes until Confirm", async () => {
+    const { appKey, threadId } = await newThread();
+    const issue = await call("POST", `/apps/${appKey}/issues`, { title: "Fix thing" });
+    const ref = issue.body.ref;
+
+    const actionId = await proposeOn(threadId, { kind: "update_issue", ref, fields: { priority: 1 } });
+
+    // Posting the proposal alone never touches the issue.
+    expect((await call("GET", `/issues/${ref}`)).body.priority).toBe(0);
+    const messages = (await call("GET", `/chat/threads/${threadId}/messages`)).body.messages;
+    expect(messages.at(-1).actions[0]).toMatchObject({ id: actionId, status: "proposed" });
+  });
+
+  it("confirming executes an update_issue action exactly once, attributed to user:<login>", async () => {
+    const { appKey, threadId } = await newThread();
+    const issue = await call("POST", `/apps/${appKey}/issues`, { title: "Fix thing" });
+    const ref = issue.body.ref;
+    const actionId = await proposeOn(threadId, { kind: "update_issue", ref, fields: { priority: 1 } });
+
+    const confirmed = await call("POST", `/chat/actions/${actionId}/confirm`, {}, "owner");
+    expect(confirmed.status).toBe(200);
+    expect(confirmed.body.alreadyExecuted).toBe(false);
+    expect(confirmed.body.action.status).toBe("executed");
+    expect((await call("GET", `/issues/${ref}`)).body.priority).toBe(1);
+
+    const changes = await db
+      .select()
+      .from(activity)
+      .then((rows) => rows.filter((r) => r.type === "issue.updated" || r.type === "issue.state_changed"));
+    expect(changes.at(-1)?.actor).toBe("user:owner");
+
+    // Confirming again doesn't re-run the mutation — same outcome, flagged as already executed.
+    const again = await call("POST", `/chat/actions/${actionId}/confirm`, {}, "owner");
+    expect(again.status).toBe(200);
+    expect(again.body.alreadyExecuted).toBe(true);
+    expect((await call("GET", `/issues/${ref}`)).body.priority).toBe(1);
+  });
+
+  it("rejecting a proposal leaves data unchanged", async () => {
+    const { appKey, threadId } = await newThread();
+    const issue = await call("POST", `/apps/${appKey}/issues`, { title: "Fix thing" });
+    const ref = issue.body.ref;
+    const actionId = await proposeOn(threadId, { kind: "update_issue", ref, fields: { priority: 1 } });
+
+    const rejected = await call("POST", `/chat/actions/${actionId}/reject`, {}, "owner");
+    expect(rejected.status).toBe(200);
+    expect(rejected.body.status).toBe("rejected");
+    expect((await call("GET", `/issues/${ref}`)).body.priority).toBe(0);
+
+    // Can no longer be confirmed once rejected.
+    const confirmAfterReject = await call("POST", `/chat/actions/${actionId}/confirm`, {}, "owner");
+    expect(confirmAfterReject.status).toBe(409);
+    expect((await call("GET", `/issues/${ref}`)).body.priority).toBe(0);
+  });
+
+  it("confirming an already-executed action again is a no-op, not a re-execution", async () => {
+    const { appKey, threadId } = await newThread();
+    const issue = await call("POST", `/apps/${appKey}/issues`, { title: "Fix thing" });
+    const ref = issue.body.ref;
+    const actionId = await proposeOn(threadId, { kind: "reset_attempts", ref });
+    await call("POST", `/chat/actions/${actionId}/confirm`, {}, "owner");
+
+    // Rejecting an already-executed action is refused, not silently accepted.
+    const rejectAfterExecute = await call("POST", `/chat/actions/${actionId}/reject`, {}, "owner");
+    expect(rejectAfterExecute.status).toBe(409);
+  });
+
+  it("only a user: principal may confirm or reject; an agent token gets 403", async () => {
+    const { appKey, threadId } = await newThread();
+    const issue = await call("POST", `/apps/${appKey}/issues`, { title: "Fix thing" });
+    const actionId = await proposeOn(threadId, { kind: "add_comment", ref: issue.body.ref, body: "hi" });
+
+    expect((await call("POST", `/chat/actions/${actionId}/confirm`, {}, "agent")).status).toBe(403);
+    expect((await call("POST", `/chat/actions/${actionId}/reject`, {}, "agent")).status).toBe(403);
+    expect((await call("GET", `/issues/${issue.body.ref}/comments`)).body.comments).toHaveLength(0);
+  });
+
+  it("supports create_issue and set_runner_pause action kinds end-to-end", async () => {
+    const { appKey, threadId } = await newThread();
+
+    const createActionId = await proposeOn(threadId, { kind: "create_issue", draft: draft() });
+    const createConfirm = await call("POST", `/chat/actions/${createActionId}/confirm`, {}, "owner");
+    expect(createConfirm.status).toBe(200);
+    expect(createConfirm.body.action.resultRef).toBeTruthy();
+    const issues = (await call("GET", `/apps/${appKey}/issues`)).body.issues;
+    expect(issues.map((i: { title: string }) => i.title)).toContain(draft().title);
+
+    const pauseActionId = await proposeOn(threadId, {
+      kind: "set_runner_pause",
+      paused: true,
+      reason: "test",
+    });
+    expect((await call("GET", "/settings/pause")).body.paused).toBe(false);
+    const pauseConfirm = await call("POST", `/chat/actions/${pauseActionId}/confirm`, {}, "owner");
+    expect(pauseConfirm.status).toBe(200);
+    expect((await call("GET", "/settings/pause")).body).toMatchObject({ paused: true, reason: "test" });
+    await call("PUT", "/settings/pause", { paused: false }, "owner"); // leave global state clean
+  });
+
+  it("a user message cannot carry proposed actions", async () => {
+    const { threadId } = await newThread();
+    const res = await call(
+      "POST",
+      `/chat/threads/${threadId}/messages`,
+      { role: "user", content: "hi", actions: [{ kind: "reset_attempts", ref: "X-1" }] },
+      "owner",
+    );
+    expect(res.status).toBe(400);
+  });
+});

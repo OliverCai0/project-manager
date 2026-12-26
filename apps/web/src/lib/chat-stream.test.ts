@@ -9,6 +9,7 @@ const msg = (id: number, content = `m${id}`): ChatMessageDto => ({
   draft: null,
   draftStatus: null,
   draftIssueRef: null,
+  actions: [],
   createdBy: "user:owner",
   createdAt: "2026-12-25T00:00:00.000Z",
 });

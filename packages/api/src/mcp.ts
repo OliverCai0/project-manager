@@ -13,6 +13,7 @@ import {
   DocKind,
   IssueState,
   RiskLevel,
+  RunStatus,
   type TokenScope,
   UpdateIssueInput,
   UpsertDocumentInput,
@@ -35,6 +36,7 @@ import {
   resolveIssue,
   updateIssue,
 } from "./services/issues";
+import { getPauseState, getRun, listRunners, listRuns } from "./services/runs";
 import { API_VERSION } from "./version";
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
@@ -327,6 +329,48 @@ export function createMcpServer(db: Db, principal: Principal): McpServer {
       const issue = await resolveIssue(db, ref);
       return listIssueActivity(db, issue.id);
     }),
+  );
+
+  // ---------- runs & runners (PM-56): read-only, so a read-scoped chat token can answer ----------
+  server.registerTool(
+    "list_runs",
+    {
+      description: "List recent agent runs, optionally filtered by issue ref or status.",
+      inputSchema: {
+        issueRef: ref.optional(),
+        status: RunStatus.array().optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+      },
+      annotations: readOnly,
+    },
+    run("read", async (a: { issueRef?: string; status?: RunStatus[]; limit?: number }) =>
+      listRuns(db, { issueRef: a.issueRef, status: a.status, limit: a.limit ?? 50 }),
+    ),
+  );
+
+  server.registerTool(
+    "get_run",
+    {
+      description: "Get one agent run by id.",
+      inputSchema: { runId: z.string().describe("Run id") },
+      annotations: readOnly,
+    },
+    run("read", async ({ runId }: { runId: string }) => getRun(db, runId)),
+  );
+
+  server.registerTool(
+    "list_runners",
+    { description: "List known runners and their last heartbeat/status.", annotations: readOnly },
+    run("read", async () => listRunners(db)),
+  );
+
+  server.registerTool(
+    "get_pause_state",
+    {
+      description: "Whether work claiming is globally paused, and why.",
+      annotations: readOnly,
+    },
+    run("read", async () => getPauseState(db)),
   );
 
   return server;
