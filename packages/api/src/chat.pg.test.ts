@@ -17,6 +17,7 @@ const url = process.env.TEST_DATABASE_URL;
 describe.skipIf(!url)("confirming a chat draft on real Postgres", () => {
   const pools: pg.Pool[] = [];
   let token = "";
+  let runnerToken = "";
 
   beforeAll(async () => {
     const pool = new pg.Pool({ connectionString: url, max: 2 });
@@ -32,6 +33,16 @@ describe.skipIf(!url)("confirming a chat draft on real Postgres", () => {
       scopes: ["admin"],
     });
     token = t.token;
+    // Assistant messages (drafts) must come from a non-user principal — the runner answering chat.
+    const r = generateToken();
+    await db.insert(apiTokens).values({
+      name: `chat-race-runner-${Date.now()}`,
+      principal: "runner:chat-race",
+      tokenHash: r.hash,
+      prefix: r.prefix,
+      scopes: ["read", "write"],
+    });
+    runnerToken = r.token;
   });
 
   afterAll(async () => {
@@ -46,10 +57,10 @@ describe.skipIf(!url)("confirming a chat draft on real Postgres", () => {
       const db = drizzle({ client: pool }) as unknown as Db;
       return createApi({ getDb: () => db });
     });
-    const req = (i: number, method: string, path: string, body?: unknown) =>
+    const req = (i: number, method: string, path: string, body?: unknown, bearer = token) =>
       (apis[i] as (typeof apis)[number]).request(`/api/v1${path}`, {
         method,
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
 
@@ -58,8 +69,11 @@ describe.skipIf(!url)("confirming a chat draft on real Postgres", () => {
     const thread = (await (await req(0, "POST", `/apps/${appKey}/chat/threads`, {})).json()) as {
       id: string;
     };
-    const posted = (await (
-      await req(0, "POST", `/chat/threads/${thread.id}/messages`, {
+    const postedRes = await req(
+      0,
+      "POST",
+      `/chat/threads/${thread.id}/messages`,
+      {
         role: "assistant",
         content: "here's a draft",
         draft: {
@@ -71,8 +85,11 @@ describe.skipIf(!url)("confirming a chat draft on real Postgres", () => {
           labels: [],
           dependencies: [],
         },
-      })
-    ).json()) as { id: number };
+      },
+      runnerToken,
+    );
+    expect(postedRes.status).toBe(201);
+    const posted = (await postedRes.json()) as { id: number };
 
     const results = await Promise.all(
       apis.map(async (_, i) => {
