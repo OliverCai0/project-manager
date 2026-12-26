@@ -176,6 +176,30 @@ describe("deploy role EC2 policy denies untagged / non-allow-listed", () => {
   });
 });
 
+describe("deploy role can only launch into the no-inbound runner security group", () => {
+  const statements = roleStatements("VercelDeployRole");
+  const RUNNER_SG = "security-group/${RunnerSecurityGroup.GroupId}";
+
+  it("allows RunInstances on the runner security group only (no security-group/* wildcard, no key pairs)", () => {
+    const supporting = statements.find((s) => s.Sid === "RunInstancesSupportingResources");
+    expect(supporting).toBeTruthy();
+    const res = arr(supporting.Resource).map(text);
+    expect(res.some((r) => r.endsWith(RUNNER_SG))).toBe(true);
+    expect(res.some((r) => r.endsWith("security-group/*"))).toBe(false);
+    expect(res.some((r) => r.includes("key-pair/"))).toBe(false);
+  });
+
+  it("explicitly denies RunInstances with any other security group or a key pair", () => {
+    const deny = statements.find((s) => s.Sid === "DenyRunInstancesWithOtherSecurityGroups");
+    expect(deny?.Effect).toBe("Deny");
+    expect(hasAction(deny, "ec2:RunInstances")).toBe(true);
+    const notRes = arr(deny.NotResource).map(text);
+    expect(notRes.some((r) => r.endsWith(RUNNER_SG))).toBe(true);
+    expect(notRes.some((r) => r.includes("security-group/*"))).toBe(false);
+    expect(notRes.some((r) => r.includes("key-pair/"))).toBe(false);
+  });
+});
+
 describe("runner instance profile reads only SSM /pm/runner/*", () => {
   const statements = roleStatements("RunnerInstanceRole");
 

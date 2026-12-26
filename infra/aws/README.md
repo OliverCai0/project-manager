@@ -29,6 +29,15 @@ One CloudFormation template — [`pm-runner.template.json`](./pm-runner.template
 | `AllowedInstanceTypes`   | `t3.micro,t3.small,t3.medium,t4g.small,t4g.medium,c7g.medium` | The only instance types the deploy role may launch.                                                                                                 |
 | `VpcId`                  | _(required)_                                                  | VPC for the no-inbound security group.                                                                                                              |
 
+> **The budget brake is not instant.** AWS updates actual-cost data a few times a day (it can
+> lag up to ~24h), so spend can overshoot the cap before the 100% action fires. The real-time
+> guards are in the app (PM-61): a mandatory auto-stop timer on every start, an idle
+> auto-poweroff on the runner, and a refusal to start when month-to-date + projected spend
+> exceeds the cap. Keep the cap conservative.
+>
+> **Launches are locked to the runner security group** (no inbound rules) and can't attach SSH
+> key pairs — reach instances through SSM, not SSH.
+
 ## Deploy — step by step (owner, once)
 
 1. **Pick an account and region.** Use an AWS account dedicated to Project Manager runners. Budgets
