@@ -7,9 +7,18 @@ import { IssueForm } from "@/components/issue-form";
 
 export const dynamic = "force-dynamic";
 
-export default async function NewIssuePage({ params }: { params: Promise<{ key: string }> }) {
+export default async function NewIssuePage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ key: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   if (!(await getOwnerLogin())) redirect("/signin");
   const { key } = await params;
+  // `?title=` prefill (e.g. from the command palette, PM-8).
+  const rawTitle = (await searchParams).title;
+  const title = (Array.isArray(rawTitle) ? rawTitle[0] : rawTitle)?.slice(0, 300) ?? "";
   const app = await getAppByKey(getDb(), key).catch((err) => {
     if (err instanceof ApiError && err.status === 404) notFound();
     throw err;
@@ -22,7 +31,7 @@ export default async function NewIssuePage({ params }: { params: Promise<{ key: 
       </h1>
       <IssueForm
         action={createIssueAction.bind(null, app.key)}
-        defaults={{ state: "todo" }}
+        defaults={{ state: "todo", title }}
         submitLabel="Create issue"
         cancelHref="/"
       />
