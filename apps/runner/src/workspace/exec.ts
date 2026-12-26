@@ -52,14 +52,20 @@ export function exec(
     timeoutMs?: number;
     stallMs?: number;
     onLine?: (line: string, stream: "stdout" | "stderr") => void;
+    /** Written to the child's stdin then closed (e.g. `gh auth login --with-token`). Never logged. */
+    input?: string;
   },
 ): Promise<ExecResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
       cwd: opts.cwd,
       env: opts.env ?? sanitizedEnv(),
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [opts.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     });
+    if (opts.input !== undefined) {
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(opts.input);
+    }
     const cap = 2_000_000;
     let stdout = "";
     let stderr = "";

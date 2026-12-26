@@ -5,6 +5,7 @@ import { type Issue, PmClient, type Run } from "@pm/sdk";
 import { describe, expect, it, vi } from "vitest";
 import { backoffDelay } from "./backoff";
 import type { RunnerConfig } from "./config";
+import { IdlePowerOff } from "./idle-poweroff";
 import { runRunner } from "./runner";
 import type { Executor, Logger, RunnerApi } from "./types";
 
@@ -41,6 +42,10 @@ const config = (over: Partial<RunnerConfig> = {}): RunnerConfig => ({
   directorIntervalMs: 0,
   directorMaxNewIssuesPerRun: 3,
   directorEpicRef: "",
+  cloudMode: false,
+  idleShutdownMinutes: 30,
+  ssmParams: { runnerToken: "", claudeOauth: "", agentToken: "", chatMcpToken: "", gitPushToken: "" },
+  githubIdentity: "",
   ...over,
 });
 
@@ -624,6 +629,28 @@ describe("runner loop (fake API)", () => {
     });
     expect(stats.restartForUpdate).toBe(true);
     expect(stats.iterations).toBe(1); // stopped before ever heartbeating/claiming on the old code
+    expect(api.runnerHeartbeat).not.toHaveBeenCalled();
+  });
+
+  it("stops the loop and reports poweredOff when idle auto-poweroff fires (PM-60)", async () => {
+    const api = fakeApi();
+    const powerOff = vi.fn(async () => {});
+    // Fake clock: construct at t=0, then advance past the idle window so the first idle tick fires.
+    const clock = { t: 0 };
+    const idle = new IdlePowerOff({ idleMs: 30 * 60_000, powerOff, log: quiet, now: () => clock.t });
+    clock.t = 31 * 60_000;
+    const stats = await runRunner({
+      config: config({ cloudMode: true }),
+      api,
+      executor: vi.fn() as unknown as Executor,
+      log: quiet,
+      signal: new AbortController().signal,
+      maxIterations: 10,
+      idlePowerOff: idle,
+    });
+    expect(stats.poweredOff).toBe(true);
+    expect(powerOff).toHaveBeenCalledTimes(1);
+    expect(stats.iterations).toBe(1); // stopped before heartbeating/claiming
     expect(api.runnerHeartbeat).not.toHaveBeenCalled();
   });
 

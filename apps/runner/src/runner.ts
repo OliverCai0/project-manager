@@ -5,6 +5,7 @@
 import type { RunnerCommand, RunnerHeartbeatEventInput, RunnerStats as RunnerResourceStats } from "@pm/sdk";
 import { backoffDelay, sleep } from "./backoff";
 import type { RunnerConfig } from "./config";
+import type { IdlePowerOff } from "./idle-poweroff";
 import { isInfraError } from "./outcome";
 import { collectResourceStats, memoryProblem } from "./resources";
 import { superviseRun } from "./supervisor";
@@ -44,6 +45,12 @@ export interface RunnerOptions {
    * gate-problem events already tracked here.
    */
   extraEvents?: () => RunnerHeartbeatEventInput[];
+  /**
+   * Idle auto-poweroff (PM-60, cloud mode only). Called once per loop iteration with whether any
+   * run is in flight; a busy tick resets its timer and an idle tick past the window powers the
+   * box off. When it reports the poweroff fired, the loop stops so the process can exit.
+   */
+  idlePowerOff?: IdlePowerOff;
 }
 
 export interface RunnerStats {
@@ -57,6 +64,8 @@ export interface RunnerStats {
   restartForUpdate?: boolean;
   /** Set when the loop stopped because the owner requested a restart (PM-57); the caller should exit. */
   restartRequested?: boolean;
+  /** Set when the loop stopped because idle auto-poweroff fired (PM-60); the box is shutting down. */
+  poweredOff?: boolean;
 }
 
 export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
@@ -96,6 +105,15 @@ export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
 
   while (!signal.aborted && (opts.maxIterations === undefined || stats.iterations < opts.maxIterations)) {
     stats.iterations++;
+
+    // Idle auto-poweroff (PM-60, cloud mode): a run in flight keeps the box alive; an idle box
+    // past the window powers itself off and the loop stops. Checked every iteration so a busy
+    // tick reliably resets the timer.
+    if (opts.idlePowerOff && (await opts.idlePowerOff.check(inFlight.size > 0))) {
+      stats.poweredOff = true;
+      log.info("idle auto-poweroff fired; stopping loop");
+      break;
+    }
 
     // Remote restart (PM-57) and self-update (PM-43) only ever run while truly idle (no run in
     // flight at all, not just below maxConcurrent) — swapping the checkout or exiting mid-run

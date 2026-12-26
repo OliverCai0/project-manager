@@ -1,0 +1,31 @@
+# Container test for the cloud-runner bootstrap (PM-60). Proves the script brings a *clean*
+# Ubuntu box up from nothing and is idempotent, with no AWS involved. Build it to run the test:
+#
+#   docker build -f apps/runner/aws/Dockerfile.bootstrap-test -t pm-bootstrap-test .
+#
+# The build FAILS if the script errors on a clean box, if a second run is not a no-op, or if any
+# expected tool is missing afterwards. (CI runs the lighter, docker-free idempotency check in
+# apps/runner/src/bootstrap.test.ts on every PR; this image is the full end-to-end variant the
+# owner can run by hand or wire into a nightly job.)
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+# The script installs everything itself; start from a truly bare image (only ca-certificates so
+# the first https fetch works).
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && \
+    rm -rf /var/lib/apt/lists/*
+
+# Run as a non-root user with passwordless sudo, matching a real EC2 instance's default user.
+RUN apt-get update && apt-get install -y --no-install-recommends sudo && rm -rf /var/lib/apt/lists/* && \
+    useradd -m -s /bin/bash runner && echo 'runner ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/runner
+USER runner
+WORKDIR /home/runner
+
+COPY --chown=runner:runner apps/runner/aws/bootstrap.sh /home/runner/bootstrap.sh
+
+# First run provisions the clean box; second run must be idempotent; then assert the tools exist.
+# The repo clone is skipped (the script is copied in isolation, not the whole repo).
+RUN PM_BOOTSTRAP_CLONE=0 bash /home/runner/bootstrap.sh && \
+    PM_BOOTSTRAP_CLONE=0 bash /home/runner/bootstrap.sh && \
+    command -v node && command -v pnpm && command -v gitleaks && command -v claude && \
+    echo "bootstrap container test OK"

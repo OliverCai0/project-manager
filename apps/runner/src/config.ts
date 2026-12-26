@@ -66,9 +66,38 @@ export interface RunnerConfig {
   /** Explicit MVP epic ref the daily digest is posted to; empty falls back to the open issue
    * labeled "epic". */
   directorEpicRef: string;
+  /**
+   * Cloud runner mode (PM-60). When on, the daemon materializes its secrets from SSM into 0600
+   * token files at boot (never baked into the image), sets up the dedicated GitHub push identity,
+   * and powers the machine off after `idleShutdownMinutes` of inactivity. Off on the owner's Mac.
+   */
+  cloudMode: boolean;
+  /** Power the box off after this many idle minutes in cloud mode (PM-60). 0 disables. */
+  idleShutdownMinutes: number;
+  /**
+   * SSM parameter names whose decrypted values are written to 0600 token files at boot (PM-60).
+   * An empty name skips that secret (the owner provisions each parameter when the AMI is built).
+   */
+  ssmParams: {
+    runnerToken: string;
+    claudeOauth: string;
+    agentToken: string;
+    chatMcpToken: string;
+    /** Fine-grained token / GitHub App installation token for the dedicated push identity (PM-16). */
+    gitPushToken: string;
+  };
+  /**
+   * Login of the dedicated, limited GitHub identity that pushes PRs (PM-16), e.g.
+   * "pm-agent-bot". Configurable now; the owner creates the identity and its token later. Empty
+   * falls back to the owner's own `gh` login.
+   */
+  githubIdentity: string;
 }
 
-const CONFIG_DIR = join(homedir(), ".config", "project-manager");
+/** The 0600-protected directory under the runner's home where all secret files live (PM-60). */
+export const configDir = (home: string = homedir()): string => join(home, ".config", "project-manager");
+
+const CONFIG_DIR = configDir();
 
 function readSecretFile(path: string): string {
   try {
@@ -87,7 +116,9 @@ function readSecretFile(path: string): string {
  *   PM_SELF_UPDATE_INTERVAL_MS, PM_PR_KEEPER_INTERVAL_MS,
  *   PM_CHAT_ENABLED, PM_OLLAMA_URL, PM_CHAT_POLL_ACTIVE_MS, PM_CHAT_POLL_IDLE_MS,
  *   PM_CHAT_MCP_TOKEN or PM_CHAT_MCP_TOKEN_FILE (default ~/.config/project-manager/chat-mcp.token),
- *   PM_DIRECTOR_INTERVAL_MS, PM_DIRECTOR_MAX_NEW_ISSUES, PM_DIRECTOR_EPIC_REF
+ *   PM_DIRECTOR_INTERVAL_MS, PM_DIRECTOR_MAX_NEW_ISSUES, PM_DIRECTOR_EPIC_REF,
+ *   PM_CLOUD_MODE, PM_IDLE_SHUTDOWN_MINUTES, PM_GITHUB_IDENTITY,
+ *   PM_SSM_{RUNNER_TOKEN,CLAUDE_OAUTH,AGENT_TOKEN,CHAT_MCP_TOKEN,GIT_PUSH_TOKEN}_PARAM (PM-60)
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   const tokenFile = env.PM_RUNNER_TOKEN_FILE ?? join(CONFIG_DIR, "runner.token");
@@ -141,6 +172,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     directorIntervalMs: Math.max(0, Number(env.PM_DIRECTOR_INTERVAL_MS ?? 2 * 60 * 60_000) || 0),
     directorMaxNewIssuesPerRun: Math.max(0, Number(env.PM_DIRECTOR_MAX_NEW_ISSUES ?? 3) || 0),
     directorEpicRef: env.PM_DIRECTOR_EPIC_REF ?? "",
+    cloudMode: env.PM_CLOUD_MODE === "true",
+    idleShutdownMinutes: Math.max(0, Number(env.PM_IDLE_SHUTDOWN_MINUTES ?? 30) || 0),
+    ssmParams: {
+      runnerToken: env.PM_SSM_RUNNER_TOKEN_PARAM ?? "",
+      claudeOauth: env.PM_SSM_CLAUDE_OAUTH_PARAM ?? "",
+      agentToken: env.PM_SSM_AGENT_TOKEN_PARAM ?? "",
+      chatMcpToken: env.PM_SSM_CHAT_MCP_TOKEN_PARAM ?? "",
+      gitPushToken: env.PM_SSM_GIT_PUSH_TOKEN_PARAM ?? "",
+    },
+    githubIdentity: env.PM_GITHUB_IDENTITY ?? "",
   };
   return cfg;
 }
