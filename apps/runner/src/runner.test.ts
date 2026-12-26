@@ -37,6 +37,9 @@ const config = (over: Partial<RunnerConfig> = {}): RunnerConfig => ({
   chatPollActiveMs: 1500,
   chatPollIdleMs: 20_000,
   chatMcpToken: "",
+  directorIntervalMs: 0,
+  directorMaxNewIssuesPerRun: 3,
+  directorEpicRef: "",
   ...over,
 });
 

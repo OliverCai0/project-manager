@@ -5,7 +5,9 @@
 import { PmClient } from "@pm/sdk";
 import { runChatPollLoop } from "./chat-poll";
 import { loadConfig, validateConfig } from "./config";
+import { runDirectorLoop, runDirectorOnce } from "./director";
 import { noopExecutor } from "./executors/noop";
+import { planNextIssuesViaClaudeMcp } from "./llm/director-plan";
 import { DEFAULT_LOCAL_MODEL_CONFIG } from "./llm/local";
 import { countOpenAgentPrs, ghCliGitHubClient, vercelRestClient } from "./preview-clients";
 import { openAgentPrGate, runPreviewSweepLoop, sweepPreviews } from "./preview-sweep";
@@ -106,6 +108,46 @@ async function main() {
       apiUrl: config.apiUrl,
       chatMcpToken: config.chatMcpToken,
       workRoot: config.workRoot,
+    });
+  }
+
+  // Director/planner (PM-27): periodically proposes next issues and re-prioritizations (via
+  // Claude on the same read-only MCP token as chat) and applies them deterministically, then
+  // posts a daily digest on the MVP epic. An isolated loop, like chat and the preview sweep.
+  if (config.directorIntervalMs > 0) {
+    log.info("director enabled", {
+      appKeys: config.appKeys,
+      intervalMs: config.directorIntervalMs,
+      maxNewIssuesPerRun: config.directorMaxNewIssuesPerRun,
+    });
+    void runDirectorLoop({
+      intervalMs: config.directorIntervalMs,
+      signal: controller.signal,
+      log,
+      run: async () => {
+        let result: Awaited<ReturnType<typeof runDirectorOnce>> | undefined;
+        for (const appKey of config.appKeys) {
+          result = await runDirectorOnce({
+            api,
+            appKey,
+            maxNewIssuesPerRun: config.directorMaxNewIssuesPerRun,
+            epicRef: config.directorEpicRef || undefined,
+            now: Date.now(),
+            log,
+            plan: (ctx) =>
+              planNextIssuesViaClaudeMcp(
+                ctx,
+                config.directorMaxNewIssuesPerRun,
+                config.apiUrl,
+                config.chatMcpToken,
+                config.workRoot,
+              ),
+          });
+        }
+        return (
+          result ?? { createdRefs: [], reprioritizedRefs: [], digestPosted: false, skippedDuplicates: 0 }
+        );
+      },
     });
   }
 

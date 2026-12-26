@@ -83,4 +83,38 @@ describe("PmClient against the real API (in-process)", () => {
     );
     await close();
   });
+
+  it("lists runs joined with their issue and runner", async () => {
+    const { db, close } = await createTestDb();
+    const api = createApi({ getDb: () => db });
+    const runnerToken = generateToken();
+    await db.insert(apiTokens).values({
+      name: "runner",
+      principal: "runner:mac",
+      tokenHash: runnerToken.hash,
+      prefix: runnerToken.prefix,
+      scopes: ["admin"],
+    });
+    const client = new PmClient({
+      baseUrl: "http://test.local",
+      token: runnerToken.token,
+      fetch: async (input, init) => api.request(input as string, init),
+    });
+
+    await client.createApp({ key: "SDKR", name: "SDK runs test" });
+    const issue = await client.createIssue("SDKR", { title: "Do the thing", state: "todo" });
+    await client.runnerHeartbeat({ name: "mac" });
+    const claim = await client.claimRun({ runnerName: "mac", appKeys: ["SDKR"] });
+
+    const runs = await client.listRuns({ issueRef: issue.ref });
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({
+      id: claim.run?.id,
+      runnerName: "mac",
+      issueRef: issue.ref,
+      issueTitle: "Do the thing",
+      status: "claimed",
+    });
+    await close();
+  });
 });

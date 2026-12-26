@@ -17,25 +17,28 @@ supervise: heartbeat every 30s (5-min lease) · batch events · abort on lost le
    ```
 2. Env vars (all optional except the token):
 
-| Var                                        | Default                                        |                                                                               |
-| ------------------------------------------ | ---------------------------------------------- | ----------------------------------------------------------------------------- |
-| `PM_API_URL`                               | prod URL                                       |                                                                               |
-| `PM_RUNNER_TOKEN` / `PM_RUNNER_TOKEN_FILE` | `~/.config/project-manager/runner.token`       | principal must be `runner:<name>`                                             |
-| `PM_RUNNER_NAME`                           | hostname                                       | must match the token's principal suffix by convention                         |
-| `PM_APP_KEYS`                              | `PM`                                           | apps this runner serves                                                       |
-| `PM_REPOS`                                 | —                                              | `PM=/path/to/checkout` (required for non-noop executors)                      |
-| `PM_EXECUTOR`                              | `noop`                                         | `noop` (smoke test, fails runs on purpose) · `claude` (PM-15)                 |
-| `PM_MAX_CONCURRENT`                        | `1`                                            | parallel runs                                                                 |
-| `PM_POLL_INTERVAL_MS`                      | `30000`                                        |                                                                               |
-| `PM_KEEP_AWAKE`                            | `true`                                         | `caffeinate -i` only while a run is active (macOS)                            |
-| `PM_AUTO_MERGE`                            | `false`                                        | squash-merge approved, low-risk, green-check PRs (PM-25)                      |
-| `PM_MIN_AVAILABLE_GB`                      | `4`                                            | don't claim new work below this much available memory (0 disables)            |
-| `PM_MAX_OPEN_PRS`                          | `4`                                            | don't claim new work while ≥ this many agent PRs are open (PM-45, 0 disables) |
-| `PM_PREVIEW_SWEEP_INTERVAL_MS`             | `900000` (15 min)                              | how often to sweep stale Vercel preview deployments (PM-45, 0 disables)       |
-| `PM_VERCEL_PROJECT`                        | `project-manager`                              | Vercel project whose previews are swept (empty disables the sweep)            |
-| `PM_VERCEL_TEAM`                           | —                                              | Vercel team id/slug, if the project is team-scoped                            |
-| `PM_SELF_UPDATE_INTERVAL_MS`               | `900000` (15 min)                              | how often to check origin for runner changes while idle (PM-43, 0 disables)   |
-| `PM_CLAUDE_OAUTH_TOKEN_FILE`               | `~/.config/project-manager/claude-oauth.token` | long-lived Claude subscription token fallback, mode must be `0600` (PM-54)    |
+| Var                                        | Default                                        |                                                                                     |
+| ------------------------------------------ | ---------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `PM_API_URL`                               | prod URL                                       |                                                                                     |
+| `PM_RUNNER_TOKEN` / `PM_RUNNER_TOKEN_FILE` | `~/.config/project-manager/runner.token`       | principal must be `runner:<name>`                                                   |
+| `PM_RUNNER_NAME`                           | hostname                                       | must match the token's principal suffix by convention                               |
+| `PM_APP_KEYS`                              | `PM`                                           | apps this runner serves                                                             |
+| `PM_REPOS`                                 | —                                              | `PM=/path/to/checkout` (required for non-noop executors)                            |
+| `PM_EXECUTOR`                              | `noop`                                         | `noop` (smoke test, fails runs on purpose) · `claude` (PM-15)                       |
+| `PM_MAX_CONCURRENT`                        | `1`                                            | parallel runs                                                                       |
+| `PM_POLL_INTERVAL_MS`                      | `30000`                                        |                                                                                     |
+| `PM_KEEP_AWAKE`                            | `true`                                         | `caffeinate -i` only while a run is active (macOS)                                  |
+| `PM_AUTO_MERGE`                            | `false`                                        | squash-merge approved, low-risk, green-check PRs (PM-25)                            |
+| `PM_MIN_AVAILABLE_GB`                      | `4`                                            | don't claim new work below this much available memory (0 disables)                  |
+| `PM_MAX_OPEN_PRS`                          | `4`                                            | don't claim new work while ≥ this many agent PRs are open (PM-45, 0 disables)       |
+| `PM_PREVIEW_SWEEP_INTERVAL_MS`             | `900000` (15 min)                              | how often to sweep stale Vercel preview deployments (PM-45, 0 disables)             |
+| `PM_VERCEL_PROJECT`                        | `project-manager`                              | Vercel project whose previews are swept (empty disables the sweep)                  |
+| `PM_VERCEL_TEAM`                           | —                                              | Vercel team id/slug, if the project is team-scoped                                  |
+| `PM_SELF_UPDATE_INTERVAL_MS`               | `900000` (15 min)                              | how often to check origin for runner changes while idle (PM-43, 0 disables)         |
+| `PM_CLAUDE_OAUTH_TOKEN_FILE`               | `~/.config/project-manager/claude-oauth.token` | long-lived Claude subscription token fallback, mode must be `0600` (PM-54)          |
+| `PM_DIRECTOR_INTERVAL_MS`                  | `7200000` (2h)                                 | how often the director/planner tick runs (PM-27, 0 disables)                        |
+| `PM_DIRECTOR_MAX_NEW_ISSUES`               | `3`                                            | hard cap on new issues created per director run                                     |
+| `PM_DIRECTOR_EPIC_REF`                     | —                                              | MVP epic ref the daily digest is posted to (default: the open issue labeled `epic`) |
 
 ## Claude executor (`PM_EXECUTOR=claude`)
 
@@ -117,6 +120,24 @@ runner (`src/preview-sweep.ts`):
 - **Open-PR cap**: the runner doesn't claim new work while `PM_MAX_OPEN_PRS` (default 4) or more
   agent PRs (branches `agent/…`) are open, so a review backlog can't silently consume preview /
   Neon capacity. Logged once when the cap engages; claiming resumes as the backlog drains.
+
+## Director/planner (PM-27)
+
+An isolated loop, like chat and the preview sweep, so a slow planning call never delays
+heartbeats or claims. Every `PM_DIRECTOR_INTERVAL_MS` (default 2h), per app:
+
+1. Fetches the current board (`listIssues`) and recent runs (`listRuns`).
+2. Asks Claude to propose next issues and re-prioritizations (`src/llm/director-plan.ts`) over
+   the same **read-only** PM MCP token used by chat (`PM_CHAT_MCP_TOKEN`) — the model reads
+   `docs/product/vision.md` and `docs/product/roadmap.md` itself via `mcp__pm__get_doc` and can
+   never write anything directly.
+3. Applies the result deterministically (`src/director.ts`): drops any proposed issue whose title
+   already matches an existing one in any state, caps new issues at `PM_DIRECTOR_MAX_NEW_ISSUES`
+   regardless of how many the model proposed, creates the survivors and resolves their free-text
+   dependencies, then applies the re-prioritizations for issues that still exist.
+4. Computes a digest (shipped/blocked/needs-owner) purely from the board and recent run history
+   — never from the model — and posts it as a comment on the MVP epic (`PM_DIRECTOR_EPIC_REF`, or
+   the open issue labeled `epic`), at most once per UTC day.
 
 ## Self-update (PM-43)
 
