@@ -79,6 +79,10 @@ export async function claudeEnv(extra: Record<string, string> = {}): Promise<Rec
     ...RESOURCE_LIMIT_ENV,
     ...(token ? { CLAUDE_CODE_OAUTH_TOKEN: token } : {}),
     ...extra,
+    // Claude Code keeps CLAUDE_CODE_OAUTH_TOKEN for its own API calls but strips credentials from
+    // the Bash commands, hooks and stdio MCP servers it spawns, so a prompt-injected `echo $…`
+    // can't read the subscription token (PM-54 review). Set last so callers can't turn it off.
+    CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
   });
   for (const k of Object.keys(env)) if (k.startsWith("ANTHROPIC_")) delete env[k];
   return env;

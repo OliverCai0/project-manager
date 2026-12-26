@@ -41,6 +41,7 @@ if (report) {
       sawAnthropicKey: Object.keys(process.env).some((k) => k.startsWith("ANTHROPIC_")),
       sawRunnerToken: Boolean(process.env.PM_RUNNER_TOKEN),
       sawOauthToken: Boolean(oauthToken),
+      sawEnvScrub: process.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB === "1",
       mcp,
     }),
   );

@@ -441,6 +441,7 @@ describe("claude executor (fake claude binary + real git)", () => {
     const r = JSON.parse(readFileSync(report, "utf8"));
     expect(r.sawOauthToken).toBe(true); // child env carried CLAUDE_CODE_OAUTH_TOKEN
     expect(r.sawAnthropicKey).toBe(false); // ANTHROPIC_* is still stripped
+    expect(r.sawEnvScrub).toBe(true); // agent's own subprocesses can't read the token
 
     const captured =
       JSON.stringify(events) + JSON.stringify(r) + (result.error ?? "") + (result.summary ?? "");
