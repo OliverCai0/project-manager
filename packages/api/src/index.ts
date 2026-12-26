@@ -44,6 +44,7 @@ export {
   resolveIssue,
   updateIssue,
 } from "./services/issues";
+export { computeMetrics, type Metrics } from "./services/metrics";
 export {
   createAgentProfile,
   createProfileRule,

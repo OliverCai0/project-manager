@@ -75,6 +75,7 @@ import {
   resolveIssue,
   updateIssue,
 } from "./services/issues";
+import { computeMetrics } from "./services/metrics";
 import {
   createAgentProfile,
   createProfileRule,
@@ -467,6 +468,11 @@ export function createApi(opts: CreateApiOptions) {
     // Daily digest (PM-63) rides on the same schedule; at most once per local day.
     const digest = await maybeSendDigest(opts.getDb(), { notify, baseUrl });
     return c.json({ ...result, digest });
+  });
+
+  app.get("/metrics", read, async (c) => {
+    const days = Number(c.req.query("days") ?? 7);
+    return c.json(await computeMetrics(opts.getDb(), { days: Number.isFinite(days) ? days : 7 }));
   });
 
   app.get("/digest", read, async (c) => c.json(await computeDigest(opts.getDb())));

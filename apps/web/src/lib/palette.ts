@@ -33,6 +33,7 @@ export function navCommands(apps: PaletteApp[]): PaletteResult[] {
   const global: PaletteResult[] = [
     { id: "nav:home", kind: "nav", label: "All issues", href: "/" },
     { id: "nav:digest", kind: "nav", label: "Daily digest", href: "/digest" },
+    { id: "nav:metrics", kind: "nav", label: "Metrics", href: "/metrics" },
     { id: "nav:alerts", kind: "nav", label: "Alerts", href: "/alerts" },
     { id: "nav:runners", kind: "nav", label: "Runners", href: "/runners" },
     { id: "nav:settings", kind: "nav", label: "Settings", href: "/settings" },
