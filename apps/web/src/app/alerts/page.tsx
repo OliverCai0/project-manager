@@ -35,7 +35,8 @@ export default async function AlertsPage() {
 
       <p className="mb-6 text-xs text-neutral-500">
         Checked every ~10 minutes. You get one phone notification when something starts needing you (runner
-        offline or idle with work ready, an issue blocked or labeled needs-owner) and one when it clears.
+        offline or idle with work ready, an issue blocked or labeled needs-owner, a failed production smoke
+        check, or — quietly — an empty work queue) and one when it clears.
       </p>
 
       {undelivered > 0 ? (

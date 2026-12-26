@@ -1,5 +1,5 @@
 /** PM-55: owner alerts — conditions, once-per-episode delivery, resolution, retries and scopes. */
-import { alerts, apiTokens, type Db, generateToken, runners } from "@pm/db";
+import { alerts, apiTokens, type Db, generateToken, runEvents, runners, runs } from "@pm/db";
 import { createTestDb } from "@pm/db/testing";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -32,6 +32,8 @@ const minutes = (n: number) => new Date(Date.now() + n * 60_000);
 const check = (now = new Date()) => checkAlerts(db, { notify, baseUrl: "https://pm.example", now });
 
 beforeEach(async () => {
+  // The daily digest (PM-63) rides on /alerts/check; keep it out of these tests (hour 24 never comes).
+  process.env.PM_DIGEST_HOUR = "24";
   ({ db, close } = await createTestDb());
   api = createApi({ getDb: () => db, getNotifier: () => notify });
   sent = [];
@@ -132,12 +134,100 @@ describe("runner idle while work is ready", () => {
     expect((await check()).resolved).toEqual(["runner-idle:mac"]);
   });
 
-  it("does not fire when nothing is ready", async () => {
+  it("does not fire the idle alert when nothing is ready (that's queue-empty instead)", async () => {
     expect((await call("POST", "/runners/heartbeat", { name: "mac" }, "runner")).status).toBe(200);
     await db
       .update(runners)
       .set({ createdAt: minutes(-120) })
       .where(eq(runners.name, "mac"));
+    expect((await check()).fired).toEqual(["queue-empty"]);
+  });
+});
+
+describe("queue empty (PM-64)", () => {
+  const idleRunner = async (minutesAgo: number) => {
+    expect((await call("POST", "/runners/heartbeat", { name: "mac" }, "runner")).status).toBe(200);
+    await db
+      .update(runners)
+      .set({ createdAt: minutes(-minutesAgo) })
+      .where(eq(runners.name, "mac"));
+  };
+
+  it("fires once at low priority after 2h idle with nothing ready, and resolves when work is ready", async () => {
+    await idleRunner(119);
+    expect((await check()).fired).toEqual([]);
+    await idleRunner(121);
+    expect((await check()).fired).toEqual(["queue-empty"]);
+    expect(sent[0]).toMatchObject({ title: "Work queue is empty", low: true, resolved: false });
+    expect((await check()).fired).toEqual([]);
+
+    expect((await call("POST", "/apps/AL/issues", { title: "new work", state: "todo" })).status).toBe(201);
+    const r = await check();
+    expect(r.resolved).toEqual(["queue-empty"]);
+    // ...and with ready work but a 2h-idle runner, the existing idle alert takes over.
+    expect(r.fired).toEqual(["runner-idle:mac"]);
+    expect(sent.find((m) => m.title === "Resolved: Work queue is empty")?.low).toBe(true);
+  });
+
+  it("doesn't fire while paused or with no runner online", async () => {
+    expect((await check()).fired).toEqual([]);
+    await idleRunner(180);
+    expect((await call("PUT", "/settings/pause", { paused: true, reason: "away" })).status).toBe(200);
+    expect((await check()).fired).toEqual([]);
+  });
+
+  it("is sent quietly by ntfy (priority 2)", async () => {
+    let body: Record<string, unknown> = {};
+    const fake = (async (_url: string, init: RequestInit) => {
+      body = JSON.parse(String(init.body));
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+    await ntfyNotifier("https://ntfy.sh/t", fake)({ title: "q", body: "b", resolved: false, low: true });
+    expect(body.priority).toBe(2);
+    await ntfyNotifier("https://ntfy.sh/t", fake)({ title: "q", body: "b", resolved: false });
+    expect(body.priority).toBe(4);
+  });
+});
+
+describe("production smoke (PM-64)", () => {
+  const smokeEvent = async (message: string, at: Date, data: Record<string, unknown> = {}) => {
+    const issue = (await call("POST", "/apps/AL/issues", { title: `merged ${message}`, state: "done" })).body;
+    const [run] = await db
+      .insert(runs)
+      .values({
+        issueId: issue.id,
+        appId: (await call("GET", "/apps/AL")).body.id,
+        agent: "agent:worker",
+        status: "succeeded",
+        leaseExpiresAt: at,
+      })
+      .returning({ id: runs.id });
+    await db
+      .insert(runEvents)
+      .values({ runId: run?.id as string, type: "step", message, data, createdAt: at });
+  };
+
+  it("fires on the latest smoke failure and resolves when a later smoke passes", async () => {
+    await smokeEvent("production smoke passed; issue → done", minutes(-60));
+    expect((await check()).fired).toEqual([]);
+
+    await smokeEvent("production smoke FAILED; opening revert PR", minutes(-5), {
+      prUrl: "https://github.com/o/r/pull/9",
+      problem: "health returned 500",
+    });
+    const r1 = await check();
+    expect(r1.fired).toEqual(["prod-smoke-failed"]);
+    expect(sent[0]?.title).toBe("Production smoke check failed");
+    expect(sent[0]?.body).toContain("pull/9");
+    expect(sent[0]?.body).toContain("health returned 500");
+    expect(sent[0]?.low).toBe(false);
+
+    await smokeEvent("production smoke passed; issue → done", minutes(-1));
+    expect((await check()).resolved).toEqual(["prod-smoke-failed"]);
+  });
+
+  it("ignores failures older than a week", async () => {
+    await smokeEvent("production smoke FAILED; opening revert PR", minutes(-8 * 24 * 60));
     expect((await check()).fired).toEqual([]);
   });
 });

@@ -1,6 +1,7 @@
 # Owner alerts (PM-55): every ~10 minutes, ask production to evaluate alert conditions and notify
 # the owner's phone. Runs here because Vercel Hobby cron is daily-only and a dead runner can't
-# report itself. The only secret is PM_ALERTS_TOKEN — a token whose sole scope is `alerts`.
+# report itself. Secrets: PM_ALERTS_TOKEN (a token whose sole scope is `alerts`) and, for the
+# production-unreachable fallback (PM-64), NTFY_TOPIC_URL.
 name: Owner alerts
 
 on:
@@ -8,7 +9,8 @@ on:
     - cron: "*/10 * * * *"
   workflow_dispatch:
 
-permissions: {}
+permissions:
+  actions: read # read this workflow's previous run, to notify only on the healthy → down transition
 
 concurrency:
   group: owner-alerts
@@ -18,9 +20,10 @@ jobs:
   check:
     name: Check alerts
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
       - name: Trigger alert check
+        id: check
         env:
           PM_ALERTS_TOKEN: ${{ secrets.PM_ALERTS_TOKEN }}
           PM_URL: ${{ vars.PM_URL || 'https://project-manager-gamma-ten.vercel.app' }}
@@ -33,3 +36,23 @@ jobs:
             -H "Authorization: Bearer $PM_ALERTS_TOKEN" \
             "$PM_URL/api/v1/alerts/check"
           echo
+
+      # PM-64: if production itself can't be reached, it can't send alerts — notify from here.
+      # Only on the transition (the previous run of this workflow succeeded), so an outage pings
+      # once rather than every 10 minutes; this job then fails, marking the outage for next time.
+      - name: Notify if production is unreachable
+        if: failure() && steps.check.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NTFY_TOPIC_URL: ${{ secrets.NTFY_TOPIC_URL }}
+          PM_URL: ${{ vars.PM_URL || 'https://project-manager-gamma-ten.vercel.app' }}
+        run: |
+          prev=$(gh api "repos/${{ github.repository }}/actions/workflows/alerts.yml/runs?status=completed&per_page=1" \
+            --jq '.workflow_runs[0].conclusion // "success"' || echo success)
+          echo "previous run: $prev"
+          if [ "$prev" = "success" ] && [ -n "$NTFY_TOPIC_URL" ]; then
+            curl -fsS --max-time 20 -H "Title: Project Manager is unreachable" -H "Priority: 5" \
+              -H "Tags: rotating_light" -H "Click: $PM_URL" \
+              -d "The scheduled alert check couldn't reach production ($PM_URL). Alerts from the site are paused until it's back." \
+              "$NTFY_TOPIC_URL"
+          fi

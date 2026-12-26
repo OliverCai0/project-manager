@@ -9,7 +9,7 @@
  * The partial unique index on `alerts.key WHERE status = 'firing'` makes this safe to run
  * concurrently: a condition notifies exactly once per episode.
  */
-import { alerts, apps, type Db, issues, runners, runs } from "@pm/db";
+import { alerts, apps, type Db, issues, runEvents, runners, runs } from "@pm/db";
 import { and, arrayContains, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { listReadyIssues } from "./issues";
 import { getPauseState } from "./runs";
@@ -23,10 +23,22 @@ export const RUNNER_IDLE_ALERT_MS = 60 * 60_000;
 /** Issues in these states with the `needs-owner` label alert the owner. */
 const ACTIVE_STATES = ["todo", "in_progress", "in_review", "blocked"] as const;
 export const NEEDS_OWNER_LABEL = "needs-owner";
+/** Online, idle runner with nothing ready for this long → one low-priority "add work" notice (PM-64). */
+export const QUEUE_EMPTY_ALERT_MS = 2 * 60 * 60_000;
+/** Only smoke results this recent count (older failures are history, not an ongoing incident). */
+const SMOKE_LOOKBACK_MS = 7 * 24 * 60 * 60_000;
+/** Kinds delivered at low priority (informational, no sound) — see ntfyNotifier. */
+export const LOW_PRIORITY_KINDS = new Set(["queue_empty"]);
 
 export interface AlertCondition {
   key: string;
-  kind: "runner_offline" | "runner_idle" | "issue_blocked" | "needs_owner";
+  kind:
+    | "runner_offline"
+    | "runner_idle"
+    | "issue_blocked"
+    | "needs_owner"
+    | "queue_empty"
+    | "prod_smoke_failed";
   title: string;
   body: string;
   path?: string;
@@ -38,6 +50,8 @@ export interface AlertMessage {
   /** Absolute URL to open when the notification is tapped. */
   url?: string;
   resolved: boolean;
+  /** Informational: delivered quietly (PM-64). */
+  low?: boolean;
 }
 
 /** Delivers a notification. Throwing (or rejecting) marks delivery as failed; it's retried next check. */
@@ -78,6 +92,7 @@ export async function evaluateAlertConditions(db: Db, now = new Date()): Promise
     readyCount = n;
     return n;
   };
+  let anyIdleOnline = false;
   for (const r of runnerRows) {
     const since = t - r.lastHeartbeatAt.getTime();
     if (since >= RUNNER_RETIRED_AFTER_MS) continue;
@@ -106,6 +121,7 @@ export async function evaluateAlertConditions(db: Db, now = new Date()): Promise
       .limit(1);
     // Never-claimed runners are measured from registration.
     const idleSince = (last?.at ?? r.createdAt).getTime();
+    if (t - idleSince >= QUEUE_EMPTY_ALERT_MS) anyIdleOnline = true;
     if (t - idleSince >= RUNNER_IDLE_ALERT_MS && (await countReady()) > 0) {
       out.push({
         key: `runner-idle:${r.name}`,
@@ -115,6 +131,43 @@ export async function evaluateAlertConditions(db: Db, now = new Date()): Promise
         path: "/runners",
       });
     }
+  }
+
+  // Queue empty (PM-64): a runner has been online, unpaused and idle for 2h+ with nothing ready.
+  if (anyIdleOnline && (await countReady()) === 0) {
+    out.push({
+      key: "queue-empty",
+      kind: "queue_empty",
+      title: "Work queue is empty",
+      body: "The runner is idle with no ready issues. Move something to todo (or ask the chat to) to keep it busy.",
+      path: "/",
+    });
+  }
+
+  // Production smoke (PM-64): the latest post-merge smoke result recorded by any runner failed
+  // (the runner then opens an automatic revert PR). Clears when a later smoke check passes.
+  const [smoke] = await db
+    .select({ message: runEvents.message, data: runEvents.data, at: runEvents.createdAt })
+    .from(runEvents)
+    .where(
+      and(
+        sql`${runEvents.message} like 'production smoke %'`,
+        sql`${runEvents.createdAt} > ${new Date(t - SMOKE_LOOKBACK_MS)}`,
+      ),
+    )
+    .orderBy(desc(runEvents.createdAt), desc(runEvents.id))
+    .limit(1);
+  if (smoke && /production smoke FAILED/.test(smoke.message)) {
+    const d = (smoke.data ?? {}) as { prUrl?: unknown; problem?: unknown };
+    const pr = typeof d.prUrl === "string" ? d.prUrl : "a recent merge";
+    const problem = typeof d.problem === "string" ? ` (${d.problem.slice(0, 200)})` : "";
+    out.push({
+      key: "prod-smoke-failed",
+      kind: "prod_smoke_failed",
+      title: "Production smoke check failed",
+      body: `After merging ${pr}${problem}. The runner opened an automatic revert PR — check that it merges.`,
+      path: "/runs",
+    });
   }
 
   // Issues that need the owner: blocked, or labeled needs-owner.
@@ -201,14 +254,26 @@ export async function checkAlerts(
       .returning({ id: alerts.id });
     if (!row) continue; // another check got there first
     result.fired.push(c.key);
-    await deliver(row, { title: c.title, body: c.body, url: url(c.path), resolved: false });
+    await deliver(row, {
+      title: c.title,
+      body: c.body,
+      url: url(c.path),
+      resolved: false,
+      low: LOW_PRIORITY_KINDS.has(c.kind),
+    });
   }
 
   for (const a of firing) {
     if (byKey.has(a.key)) {
       // Still true: retry a failed delivery.
       if (!a.notifiedAt)
-        await deliver(a, { title: a.title, body: a.body, url: url(a.path), resolved: false });
+        await deliver(a, {
+          title: a.title,
+          body: a.body,
+          url: url(a.path),
+          resolved: false,
+          low: LOW_PRIORITY_KINDS.has(a.kind),
+        });
       continue;
     }
     // Cleared → resolve exactly once (conditional update), then send a best-effort resolved notice.
@@ -222,7 +287,13 @@ export async function checkAlerts(
     // Only announce resolution of alerts the owner was actually told about.
     if (a.notifiedAt) {
       await opts
-        .notify({ title: `Resolved: ${a.title}`, body: a.body, url: url(a.path), resolved: true })
+        .notify({
+          title: `Resolved: ${a.title}`,
+          body: a.body,
+          url: url(a.path),
+          resolved: true,
+          low: LOW_PRIORITY_KINDS.has(a.kind),
+        })
         .catch(() => {
           result.deliveryFailures++;
         });
@@ -277,7 +348,7 @@ export function ntfyNotifier(topicUrl: string, fetchImpl: typeof fetch = fetch):
         message: msg.body,
         click: msg.url,
         tags: [msg.resolved ? "white_check_mark" : "warning"],
-        priority: msg.resolved ? 2 : 4,
+        priority: msg.low || msg.resolved ? 2 : 4,
       }),
       signal: AbortSignal.timeout(10_000),
     });
