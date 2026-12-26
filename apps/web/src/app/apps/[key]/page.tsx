@@ -3,6 +3,7 @@ import { getDb } from "@pm/db";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getOwnerLogin } from "@/auth";
+import { PaletteButton } from "@/components/command-palette";
 import { FilterBar } from "@/components/filter-bar";
 import { IssueList } from "@/components/issue-list";
 import { filterFormValues, hasActiveFilters, parseIssueFilters } from "@/lib/issue-filters";
@@ -41,7 +42,8 @@ export default async function AppPage({
         <span className="rounded bg-neutral-800 px-1.5 py-0.5 text-xs text-neutral-400">
           trust {app.trustLevel}
         </span>
-        <div className="ml-auto flex flex-wrap gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <PaletteButton />
           <Link
             href={`/apps/${app.key}/board`}
             className="rounded-md border border-neutral-800 px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-900"
