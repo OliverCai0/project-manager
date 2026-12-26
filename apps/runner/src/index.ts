@@ -2,13 +2,16 @@
  * Runner daemon entry point.
  *   pnpm --filter @pm/runner start          (see apps/runner/README.md for config + launchd)
  */
+import { homedir } from "node:os";
 import type { RunnerHeartbeatEventInput } from "@pm/sdk";
 import { PmClient } from "@pm/sdk";
 import { runChatPollLoop } from "./chat-poll";
+import { cloudBoot } from "./cloud-boot";
 import { loadConfig, validateConfig } from "./config";
 import { runDirectorLoop, runDirectorOnce } from "./director";
 import { claudeResolveConflicts } from "./executors/claude-conflict";
 import { noopExecutor } from "./executors/noop";
+import { IdlePowerOff, shutdownPowerOff } from "./idle-poweroff";
 import { planNextIssuesViaClaudeMcp } from "./llm/director-plan";
 import { DEFAULT_LOCAL_MODEL_CONFIG } from "./llm/local";
 import { keepPrsOnce, runPrKeeperLoop } from "./pr-keeper";
@@ -22,6 +25,7 @@ import {
   triggerPreviewSweep,
 } from "./preview-sweep";
 import { runRunner } from "./runner";
+import { ssmSecretProvider } from "./secrets";
 import {
   checkForUpdate,
   gitSelfUpdate,
@@ -53,7 +57,26 @@ async function loadExecutor(name: string, overrides: Partial<PipelineDeps> = {})
 }
 
 async function main() {
-  const config = loadConfig();
+  let config = loadConfig();
+  // Cloud runner boot (PM-60): pull secrets from SSM into 0600 token files and set up the
+  // dedicated GitHub push identity BEFORE validating config — the token files don't exist on a
+  // fresh box until now. Then re-read config so the freshly written tokens are picked up.
+  if (config.cloudMode) {
+    try {
+      await cloudBoot({
+        config,
+        provider: ssmSecretProvider({ region: process.env.AWS_REGION }),
+        home: homedir(),
+        log,
+      });
+    } catch (err) {
+      log.error("cloud boot failed; not starting", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      process.exit(1);
+    }
+    config = loadConfig();
+  }
   const problems = validateConfig(config);
   if (problems.length) {
     for (const p of problems) log.error(`config: ${p}`);
@@ -223,6 +246,18 @@ async function main() {
     ? async (force?: boolean) => (await (force ? runSelfUpdateCheck() : throttledSelfUpdateCheck())).updated
     : undefined;
 
+  // Idle auto-poweroff (PM-60): cloud boxes power themselves off after the idle window so an
+  // idle GPU instance isn't billed; the control plane starts a fresh one when work returns.
+  const idlePowerOff =
+    config.cloudMode && config.idleShutdownMinutes > 0
+      ? new IdlePowerOff({
+          idleMs: config.idleShutdownMinutes * 60_000,
+          powerOff: shutdownPowerOff(log),
+          log,
+        })
+      : undefined;
+  if (idlePowerOff) log.info("idle auto-poweroff enabled", { minutes: config.idleShutdownMinutes });
+
   const stats = await runRunner({
     config,
     api,
@@ -231,6 +266,7 @@ async function main() {
     signal: controller.signal,
     openPrCheck,
     selfUpdate,
+    idlePowerOff,
     extraEvents: () => extraEvents.splice(0, extraEvents.length),
   });
   process.exit(stats.restartForUpdate || stats.restartRequested ? SELF_UPDATE_EXIT_CODE : 0);

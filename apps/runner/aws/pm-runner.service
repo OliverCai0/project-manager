@@ -1,0 +1,34 @@
+# systemd unit for the Project Manager cloud runner (PM-60). The macOS daemon uses launchd
+# (apps/runner/launchd/); a Linux AMI uses this. No secrets live here — the runner pulls them
+# from SSM at boot (PM_CLOUD_MODE=true; see src/cloud-boot.ts) into 0600 files under the runner's
+# home. Replace __REPO__ (a fresh clone from bootstrap.sh) and __USER__ before installing to
+# /etc/systemd/system/pm-runner.service, then: systemctl enable --now pm-runner.
+[Unit]
+Description=Project Manager cloud runner
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__REPO__
+# Restart on any exit — crash, clean shutdown, or exit code 75 (self-update, PM-43). The idle
+# auto-poweroff (PM-60) shuts the whole box down, so systemd won't be around to restart it.
+Restart=always
+RestartSec=10
+SuccessExitStatus=75
+Environment=PM_CLOUD_MODE=true
+Environment=PM_APP_KEYS=PM
+Environment=PM_EXECUTOR=claude
+# Per-instance runner name; its SSM runner-token principal must be runner:<this name>.
+Environment=PM_RUNNER_NAME=aws-runner-1
+Environment=PM_IDLE_SHUTDOWN_MINUTES=30
+# The dedicated GitHub push identity (PM-16); the owner creates it and the SSM param later.
+Environment=PM_GITHUB_IDENTITY=
+Environment=PM_SSM_RUNNER_TOKEN_PARAM=/pm/runner/runner-token
+Environment=PM_SSM_CLAUDE_OAUTH_PARAM=/pm/runner/claude-oauth-token
+Environment=PM_SSM_GIT_PUSH_TOKEN_PARAM=/pm/runner/git-push-token
+ExecStart=/usr/bin/env pnpm --filter @pm/runner start
+
+[Install]
+WantedBy=multi-user.target

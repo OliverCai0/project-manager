@@ -40,6 +40,12 @@ supervise: heartbeat every 30s (5-min lease) · batch events · abort on lost le
 | `PM_DIRECTOR_INTERVAL_MS`                  | `7200000` (2h)                                 | how often the director/planner tick runs (PM-27, 0 disables)                                       |
 | `PM_DIRECTOR_MAX_NEW_ISSUES`               | `3`                                            | hard cap on new issues created per director run                                                    |
 | `PM_DIRECTOR_EPIC_REF`                     | —                                              | MVP epic ref the daily digest is posted to (default: the open issue labeled `epic`)                |
+| `PM_CLOUD_MODE`                            | `false`                                        | cloud runner (PM-60): pull secrets from SSM at boot, idle-poweroff, dedicated git identity         |
+| `PM_IDLE_SHUTDOWN_MINUTES`                 | `30`                                           | power the box off after this many idle minutes in cloud mode (PM-60, 0 disables)                   |
+| `PM_GITHUB_IDENTITY`                       | —                                              | login of the dedicated limited GitHub identity that pushes PRs (PM-16); empty = owner's gh login   |
+| `PM_SSM_RUNNER_TOKEN_PARAM`                | —                                              | SSM param → `runner.token` (0600). Likewise `PM_SSM_CLAUDE_OAUTH_PARAM`, `_AGENT_TOKEN_`,          |
+|                                            |                                                | `_CHAT_MCP_TOKEN_`, `_GIT_PUSH_TOKEN_PARAM`. Empty names are skipped.                              |
+| `PM_POWEROFF_CMD`                          | `sudo shutdown -h now`                         | command the idle poweroff runs (cloud mode)                                                        |
 
 ## Claude executor (`PM_EXECUTOR=claude`)
 
@@ -227,6 +233,47 @@ launchctl bootout gui/$(id -u)/com.projectmanager.runner
 `KeepAlive` restarts it on any exit — crash, clean shutdown, or exit code `75` (self-update, PM-43, above). API outages are handled inside the loop with exponential backoff (2s → 5 min).
 
 The first time the service runs `claude`, macOS may show a Keychain dialog ("claude wants to use … Claude Code-credentials"). Click **Always Allow**. Until then the preflight times out after 20s and the runner doesn't claim work.
+
+## Cloud runner (AWS, PM-60)
+
+The same daemon runs on a clean Linux box (an EC2 instance, GPU or not) with `PM_CLOUD_MODE=true`.
+**This phase is BUILD ONLY — no AWS resources are created here; everything is tested locally and
+in CI inside a container.** Three parts, all under `apps/runner/aws/` and `src/{secrets,cloud-boot,idle-poweroff}.ts`:
+
+- **Bootstrap** (`aws/bootstrap.sh`): brings a bare box up to "can run the runner" — Node, pnpm,
+  Playwright system deps, gitleaks, the Claude CLI, optionally Ollama + a model on GPU types —
+  then does a **fresh clone** of the repo. It installs **no secrets**. Every step is guarded by a
+  presence check, so it is **idempotent** (safe to re-run on every boot / incremental AMI bakes).
+  Proven idempotent in CI by `src/bootstrap.test.ts` (runs the real script against fake package
+  managers — no AWS, no sudo), and end-to-end on a bare `ubuntu:24.04` by
+  `aws/Dockerfile.bootstrap-test` (`docker build -f apps/runner/aws/Dockerfile.bootstrap-test .`).
+
+- **Secrets from SSM** (`src/secrets.ts`, `src/cloud-boot.ts`): the runner token and the Claude
+  OAuth token are **never baked into the image**. At boot the daemon fetches them (plus the agent,
+  chat-MCP and git-push tokens) from AWS SSM Parameter Store and writes each to a **0600 file under
+  `~/.config/project-manager`** — exactly where config.ts already looks. SSM sits behind the
+  `SecretProvider` interface, so tests use `fakeSecretProvider` and never touch AWS. Invariant
+  (tested): no secret is written anywhere but a 0600 file under the runner's home, and no secret
+  value is ever logged.
+
+- **Dedicated GitHub identity** (PM-16): PRs are pushed by a dedicated, limited identity
+  (fine-grained token or GitHub App installation token in `PM_SSM_GIT_PUSH_TOKEN_PARAM`), not the
+  owner's login. Configurable now via `PM_GITHUB_IDENTITY`; **the owner creates the identity and
+  provisions the token later** — until then the runner falls back to the existing `gh` login. At
+  boot the token authenticates `gh` (`gh auth login --with-token`, token on stdin, never logged)
+  and `gh auth setup-git`, so every push/PR uses the bot.
+
+- **Idle auto-poweroff** (`src/idle-poweroff.ts`): after `PM_IDLE_SHUTDOWN_MINUTES` (default 30)
+  with no run in flight, the box powers itself off (`PM_POWEROFF_CMD`, default `sudo shutdown -h
+  now`), so an idle GPU instance isn't billed; the control plane starts a fresh one when work
+  returns. A run in flight always resets the timer. Unit-tested with a fake clock.
+
+The runner **registers under its own name** via `PM_RUNNER_NAME` (set it per instance, e.g.
+`aws-gpu-1`); its token's principal must be `runner:<that name>`.
+
+On Linux the daemon runs under systemd (`aws/pm-runner.service`, the counterpart to the macOS
+launchd plist); `Restart=always` + `SuccessExitStatus=75` relaunch it after a crash, clean
+shutdown, or a self-update restart (PM-43).
 
 ## Stop everything (kill switch)
 

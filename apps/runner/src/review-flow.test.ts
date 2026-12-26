@@ -86,6 +86,10 @@ describe("review flow against the real API (in-process)", () => {
       directorIntervalMs: 0,
       directorMaxNewIssuesPerRun: 3,
       directorEpicRef: "",
+      cloudMode: false,
+      idleShutdownMinutes: 30,
+      ssmParams: { runnerToken: "", claudeOauth: "", agentToken: "", chatMcpToken: "", gitPushToken: "" },
+      githubIdentity: "",
     };
 
     const merged: string[] = [];
