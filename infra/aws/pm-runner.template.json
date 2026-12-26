@@ -1,0 +1,416 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Project Manager runner infrastructure (PM-59): keyless Vercel OIDC deploy role scoped to tagged EC2, a monthly AWS Budgets cap that stops tagged instances at 100%, a no-inbound security group, and an SSM-read-only instance profile for runner tokens. BUILD ONLY — deploying this template is an owner action that creates resources and can incur cost.",
+  "Parameters": {
+    "VercelTeamSlug": {
+      "Type": "String",
+      "Description": "Vercel team slug. Used to build the OIDC issuer (https://oidc.vercel.com/<slug>), audience (https://vercel.com/<slug>) and subject claim. Find it in Vercel: Team Settings -> General.",
+      "AllowedPattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "ConstraintDescription": "lowercase letters, digits and hyphens"
+    },
+    "VercelProjectName": {
+      "Type": "String",
+      "Description": "Vercel project name that is allowed to assume the deploy role (matched against the OIDC subject claim).",
+      "AllowedPattern": "^[a-z0-9][a-z0-9._-]{0,99}$"
+    },
+    "VercelEnvironment": {
+      "Type": "String",
+      "Description": "Vercel environment allowed to assume the deploy role (OIDC subject claim).",
+      "Default": "production",
+      "AllowedValues": ["production", "preview", "development"]
+    },
+    "OidcProviderThumbprint": {
+      "Type": "String",
+      "Description": "SHA-1 thumbprint of the Vercel OIDC issuer TLS certificate chain. AWS no longer uses this for token validation of well-known issuers, but the resource still requires a value. Default is the widely-used Amazon/Starfield root CA thumbprint; verify before deploying.",
+      "Default": "9e99a48a9960b14926bb7f3b02e22da2b0ab7280",
+      "AllowedPattern": "^[0-9a-fA-F]{40}$",
+      "ConstraintDescription": "a 40-character hex SHA-1 thumbprint"
+    },
+    "MonthlyBudgetUsd": {
+      "Type": "Number",
+      "Description": "Hard monthly cost cap in USD. At 80% you get an email; at 100% all pm:managed=true EC2 instances are stopped automatically.",
+      "Default": 50,
+      "MinValue": 1,
+      "MaxValue": 100000
+    },
+    "BudgetAlertEmail": {
+      "Type": "String",
+      "Description": "Email address that receives budget threshold alerts.",
+      "AllowedPattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$",
+      "ConstraintDescription": "a valid email address"
+    },
+    "AllowedInstanceTypes": {
+      "Type": "CommaDelimitedList",
+      "Description": "Allow-list of EC2 instance types the deploy role may launch. Launching any other type is denied.",
+      "Default": "t3.micro,t3.small,t3.medium,t4g.small,t4g.medium,c7g.medium"
+    },
+    "VpcId": {
+      "Type": "AWS::EC2::VPC::Id",
+      "Description": "VPC in which to create the no-inbound security group for runner instances."
+    }
+  },
+  "Resources": {
+    "VercelOidcProvider": {
+      "Type": "AWS::IAM::OIDCProvider",
+      "Properties": {
+        "Url": { "Fn::Sub": "https://oidc.vercel.com/${VercelTeamSlug}" },
+        "ClientIdList": [{ "Fn::Sub": "https://vercel.com/${VercelTeamSlug}" }],
+        "ThumbprintList": [{ "Ref": "OidcProviderThumbprint" }]
+      }
+    },
+    "VercelDeployRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": { "Fn::Sub": "${AWS::StackName}-vercel-deploy" },
+        "Description": "Assumed by Vercel via OIDC (no long-lived AWS keys). May only manage EC2 instances tagged pm:managed=true, of an allow-listed instance type.",
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Fn::Sub": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Federated\":\"${VercelOidcProvider}\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Condition\":{\"StringEquals\":{\"oidc.vercel.com/${VercelTeamSlug}:aud\":\"https://vercel.com/${VercelTeamSlug}\",\"oidc.vercel.com/${VercelTeamSlug}:sub\":\"owner:${VercelTeamSlug}:project:${VercelProjectName}:environment:${VercelEnvironment}\"}}}]}"
+        },
+        "Policies": [
+          {
+            "PolicyName": "pm-managed-ec2",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "DescribeEc2ReadOnly",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:DescribeInstances",
+                    "ec2:DescribeInstanceStatus",
+                    "ec2:DescribeInstanceTypes",
+                    "ec2:DescribeImages",
+                    "ec2:DescribeTags",
+                    "ec2:DescribeSecurityGroups",
+                    "ec2:DescribeSubnets",
+                    "ec2:DescribeVpcs",
+                    "ec2:DescribeKeyPairs"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "LifecycleTaggedInstancesOnly",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:StartInstances",
+                    "ec2:StopInstances",
+                    "ec2:RebootInstances",
+                    "ec2:TerminateInstances"
+                  ],
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*" },
+                  "Condition": {
+                    "StringEquals": { "ec2:ResourceTag/pm:managed": "true" }
+                  }
+                },
+                {
+                  "Sid": "DenyLifecycleOnUntaggedInstances",
+                  "Effect": "Deny",
+                  "Action": [
+                    "ec2:StartInstances",
+                    "ec2:StopInstances",
+                    "ec2:RebootInstances",
+                    "ec2:TerminateInstances"
+                  ],
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*" },
+                  "Condition": {
+                    "StringNotEquals": { "ec2:ResourceTag/pm:managed": "true" }
+                  }
+                },
+                {
+                  "Sid": "RunInstancesAllowListedAndTagged",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*" },
+                  "Condition": {
+                    "StringEquals": {
+                      "ec2:InstanceType": { "Ref": "AllowedInstanceTypes" },
+                      "aws:RequestTag/pm:managed": "true"
+                    }
+                  }
+                },
+                {
+                  "Sid": "DenyRunInstancesNotAllowListed",
+                  "Effect": "Deny",
+                  "Action": "ec2:RunInstances",
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*" },
+                  "Condition": {
+                    "StringNotEquals": { "ec2:InstanceType": { "Ref": "AllowedInstanceTypes" } }
+                  }
+                },
+                {
+                  "Sid": "DenyRunInstancesUntagged",
+                  "Effect": "Deny",
+                  "Action": "ec2:RunInstances",
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*" },
+                  "Condition": {
+                    "StringNotEquals": { "aws:RequestTag/pm:managed": "true" }
+                  }
+                },
+                {
+                  "Sid": "RunInstancesSupportingResources",
+                  "Effect": "Allow",
+                  "Action": "ec2:RunInstances",
+                  "Resource": [
+                    { "Fn::Sub": "arn:${AWS::Partition}:ec2:*::image/*" },
+                    { "Fn::Sub": "arn:${AWS::Partition}:ec2:*::snapshot/*" },
+                    { "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:subnet/*" },
+                    { "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:network-interface/*" },
+                    { "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:security-group/*" },
+                    { "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:volume/*" },
+                    { "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:key-pair/*" }
+                  ]
+                },
+                {
+                  "Sid": "TagOnlyDuringRunInstances",
+                  "Effect": "Allow",
+                  "Action": "ec2:CreateTags",
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:*/*" },
+                  "Condition": {
+                    "StringEquals": { "ec2:CreateAction": "RunInstances" }
+                  }
+                },
+                {
+                  "Sid": "PassRunnerInstanceProfileToEc2",
+                  "Effect": "Allow",
+                  "Action": "iam:PassRole",
+                  "Resource": { "Fn::GetAtt": ["RunnerInstanceRole", "Arn"] },
+                  "Condition": {
+                    "StringEquals": { "iam:PassedToService": "ec2.amazonaws.com" }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "RunnerInstanceRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": { "Fn::Sub": "${AWS::StackName}-runner-instance" },
+        "Description": "Attached to runner EC2 instances. May only read SSM Parameter Store parameters under /pm/runner/* (runner tokens).",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": { "Service": "ec2.amazonaws.com" },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "ssm-runner-params-readonly",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "ReadRunnerParametersOnly",
+                  "Effect": "Allow",
+                  "Action": ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ssm:*:${AWS::AccountId}:parameter/pm/runner/*"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "RunnerInstanceProfile": {
+      "Type": "AWS::IAM::InstanceProfile",
+      "Properties": {
+        "InstanceProfileName": { "Fn::Sub": "${AWS::StackName}-runner-instance" },
+        "Roles": [{ "Ref": "RunnerInstanceRole" }]
+      }
+    },
+    "RunnerSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Project Manager runner instances: NO inbound rules; egress only so runners connect outbound to the control plane.",
+        "VpcId": { "Ref": "VpcId" },
+        "SecurityGroupIngress": [],
+        "SecurityGroupEgress": [
+          {
+            "IpProtocol": "-1",
+            "CidrIp": "0.0.0.0/0",
+            "Description": "Allow all outbound traffic (runners dial out; nothing dials in)."
+          }
+        ],
+        "Tags": [
+          { "Key": "pm:managed", "Value": "true" },
+          { "Key": "Name", "Value": { "Fn::Sub": "${AWS::StackName}-runner-sg" } }
+        ]
+      }
+    },
+    "BudgetBreachTopic": {
+      "Type": "AWS::SNS::Topic",
+      "Properties": {
+        "DisplayName": "pm-budget-breach"
+      }
+    },
+    "BudgetBreachTopicPolicy": {
+      "Type": "AWS::SNS::TopicPolicy",
+      "Properties": {
+        "Topics": [{ "Ref": "BudgetBreachTopic" }],
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "AllowBudgetsToPublish",
+              "Effect": "Allow",
+              "Principal": { "Service": "budgets.amazonaws.com" },
+              "Action": "sns:Publish",
+              "Resource": { "Ref": "BudgetBreachTopic" }
+            }
+          ]
+        }
+      }
+    },
+    "StopManagedInstancesRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "Description": "Execution role for the budget-breach Lambda that stops tagged instances.",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": { "Service": "lambda.amazonaws.com" },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "stop-managed-instances",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "DescribeInstances",
+                  "Effect": "Allow",
+                  "Action": "ec2:DescribeInstances",
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "StopTaggedInstancesOnly",
+                  "Effect": "Allow",
+                  "Action": "ec2:StopInstances",
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*" },
+                  "Condition": {
+                    "StringEquals": { "ec2:ResourceTag/pm:managed": "true" }
+                  }
+                },
+                {
+                  "Sid": "Logs",
+                  "Effect": "Allow",
+                  "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:/aws/lambda/*"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "StopManagedInstancesFunction": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "Description": "Stops all EC2 instances tagged pm:managed=true. Invoked by SNS when the monthly budget reaches 100%.",
+        "Runtime": "python3.12",
+        "Handler": "index.handler",
+        "Timeout": 60,
+        "Role": { "Fn::GetAtt": ["StopManagedInstancesRole", "Arn"] },
+        "Code": {
+          "ZipFile": "import boto3\n\n\ndef handler(event, context):\n    ec2 = boto3.client(\"ec2\")\n    reservations = ec2.describe_instances(\n        Filters=[\n            {\"Name\": \"tag:pm:managed\", \"Values\": [\"true\"]},\n            {\"Name\": \"instance-state-name\", \"Values\": [\"pending\", \"running\"]},\n        ]\n    )[\"Reservations\"]\n    instance_ids = [i[\"InstanceId\"] for r in reservations for i in r[\"Instances\"]]\n    if instance_ids:\n        ec2.stop_instances(InstanceIds=instance_ids)\n    print(f\"pm budget breach: stopped {instance_ids}\")\n    return {\"stopped\": instance_ids}\n"
+        }
+      }
+    },
+    "StopManagedInstancesSubscription": {
+      "Type": "AWS::SNS::Subscription",
+      "Properties": {
+        "Protocol": "lambda",
+        "Endpoint": { "Fn::GetAtt": ["StopManagedInstancesFunction", "Arn"] },
+        "TopicArn": { "Ref": "BudgetBreachTopic" }
+      }
+    },
+    "StopManagedInstancesPermission": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": { "Ref": "StopManagedInstancesFunction" },
+        "Principal": "sns.amazonaws.com",
+        "SourceArn": { "Ref": "BudgetBreachTopic" }
+      }
+    },
+    "RunnerBudget": {
+      "Type": "AWS::Budgets::Budget",
+      "Properties": {
+        "Budget": {
+          "BudgetName": { "Fn::Sub": "${AWS::StackName}-monthly-cap" },
+          "BudgetType": "COST",
+          "TimeUnit": "MONTHLY",
+          "BudgetLimit": {
+            "Amount": { "Ref": "MonthlyBudgetUsd" },
+            "Unit": "USD"
+          }
+        },
+        "NotificationsWithSubscribers": [
+          {
+            "Notification": {
+              "NotificationType": "ACTUAL",
+              "ComparisonOperator": "GREATER_THAN",
+              "Threshold": 80,
+              "ThresholdType": "PERCENTAGE"
+            },
+            "Subscribers": [{ "SubscriptionType": "EMAIL", "Address": { "Ref": "BudgetAlertEmail" } }]
+          },
+          {
+            "Notification": {
+              "NotificationType": "ACTUAL",
+              "ComparisonOperator": "GREATER_THAN",
+              "Threshold": 100,
+              "ThresholdType": "PERCENTAGE"
+            },
+            "Subscribers": [
+              { "SubscriptionType": "EMAIL", "Address": { "Ref": "BudgetAlertEmail" } },
+              { "SubscriptionType": "SNS", "Address": { "Ref": "BudgetBreachTopic" } }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "VercelDeployRoleArn": {
+      "Description": "Set this as the AWS role Vercel assumes via OIDC (no access keys needed).",
+      "Value": { "Fn::GetAtt": ["VercelDeployRole", "Arn"] }
+    },
+    "VercelOidcProviderArn": {
+      "Description": "ARN of the Vercel OIDC identity provider.",
+      "Value": { "Ref": "VercelOidcProvider" }
+    },
+    "RunnerInstanceProfileArn": {
+      "Description": "Instance profile to attach to runner EC2 instances (grants SSM reads under /pm/runner/*).",
+      "Value": { "Fn::GetAtt": ["RunnerInstanceProfile", "Arn"] }
+    },
+    "RunnerSecurityGroupId": {
+      "Description": "Security group with no inbound rules for runner instances.",
+      "Value": { "Ref": "RunnerSecurityGroup" }
+    },
+    "RunnerTokenParameterPrefix": {
+      "Description": "Store runner tokens as SSM SecureString parameters under this prefix; only the runner instance role can read them.",
+      "Value": "/pm/runner/"
+    },
+    "MonthlyBudgetName": {
+      "Description": "Name of the monthly cost budget.",
+      "Value": { "Fn::Sub": "${AWS::StackName}-monthly-cap" }
+    }
+  }
+}

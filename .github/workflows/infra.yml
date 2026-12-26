@@ -1,0 +1,40 @@
+# Static validation of the AWS CloudFormation template (PM-59). No AWS credentials are used or
+# needed: cfn-lint checks the template structurally here, and the policy assertions in the
+# @pm/infra-aws package run in the main CI job (pnpm test). Deploying the template is an owner
+# action done outside CI.
+name: Infra
+
+on:
+  pull_request:
+    paths:
+      - "infra/aws/**"
+      - ".github/workflows/infra.yml"
+  push:
+    branches: [main]
+    paths:
+      - "infra/aws/**"
+      - ".github/workflows/infra.yml"
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: infra-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cfn-lint:
+    name: cfn-lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install cfn-lint
+        run: pip install --disable-pip-version-check cfn-lint
+      - name: Lint CloudFormation template
+        # --non-zero-exit-code error: fail the build on errors (E), not on stylistic warnings.
+        run: cfn-lint --non-zero-exit-code error infra/aws/pm-runner.template.json
