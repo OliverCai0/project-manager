@@ -13,6 +13,7 @@ import {
   CreateIssueInput,
   CreateProfileRuleInput,
   FinishRunInput,
+  IssueRunnerCommandInput,
   ListDocumentsQuery,
   ListIssuesQuery,
   RunHeartbeatInput,
@@ -92,7 +93,9 @@ import {
   getPauseState,
   getRun,
   heartbeatRun,
+  issueRunnerCommand,
   listRunEvents,
+  listRunnerEvents,
   listRunners,
   listRuns,
   runnerHeartbeat,
@@ -472,6 +475,19 @@ export function createApi(opts: CreateApiOptions) {
   app.post("/runners/heartbeat", write, async (c) => {
     const input = parse(RunnerHeartbeatInput, await jsonBody(c));
     return c.json(await runnerHeartbeat(opts.getDb(), c.get("principal").id, input));
+  });
+
+  // Owner-only remote control (PM-57): the service itself re-checks `user:` (agent tokens get 403).
+  app.post("/runners/:name/commands", write, async (c) => {
+    const input = parse(IssueRunnerCommandInput, await jsonBody(c));
+    return c.json(
+      await issueRunnerCommand(opts.getDb(), c.get("principal").id, c.req.param("name"), input.command),
+    );
+  });
+
+  app.get("/runners/:name/events", read, async (c) => {
+    const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 50) || 50, 1), 50);
+    return c.json({ events: await listRunnerEvents(opts.getDb(), c.req.param("name"), limit) });
   });
 
   app.get("/settings/pause", read, async (c) => c.json(await getPauseState(opts.getDb())));

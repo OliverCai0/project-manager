@@ -187,6 +187,25 @@ min, 0 disables), but only while idle (`src/self-update.ts`):
   and the reason is logged (`self-update: ... failed, staying on <sha>`) instead of silently
   claiming work on code that doesn't even install.
 
+## Remote controls (PM-57)
+
+The owner's web UI can drive the runner without inbound access to the Mac: controls are delivered
+one at a time via the heartbeat response and applied on the runner's next request.
+
+- **Drain** — stop claiming new work, but let whatever's running finish. Reported as `draining` in
+  every heartbeat response, so it survives a restart (the server, not the process, is
+  authoritative).
+- **Resume** — the opposite of drain.
+- **Restart** — once idle, exit with the same code (`75`) as a self-update, so `KeepAlive` relaunches
+  the daemon. Never interrupts an in-flight run.
+- **Update now** — force the PM-43 self-update check immediately, bypassing
+  `PM_SELF_UPDATE_INTERVAL_MS`; still only applies while idle.
+
+Each command is acknowledged on the next heartbeat after it's received (so the UI can show it as
+done) before the runner acts on it. The last ~50 structured runner events (command issued/acked,
+gate problems) are shown in the UI with secret-pattern values redacted server-side; raw stdout is
+never sent.
+
 ## Run
 
 ```bash

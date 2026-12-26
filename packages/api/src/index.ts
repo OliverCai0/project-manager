@@ -61,7 +61,9 @@ export {
 export {
   getPauseState,
   getRun,
+  issueRunnerCommand,
   listRunEvents,
+  listRunnerEvents,
   listRunners,
   listRuns,
   type RunnerDto,

@@ -9,7 +9,11 @@ import {
   ListIssuesQuery,
   type ProfileRuleSpec,
   parseIssueRef,
+  RUNNER_ONLINE_WINDOW_MS,
+  RUNNER_STALE_WINDOW_MS,
+  redactSecrets,
   resolveAgentProfile,
+  runnerStatus,
 } from "./index";
 
 describe("issue refs", () => {
@@ -183,5 +187,33 @@ describe("agent profile resolution (PM-38)", () => {
   it("hard-falls back to the built-in default when nothing resolves", () => {
     const rules: ProfileRuleSpec[] = [{ label: null, riskLevel: null, appKey: null, profile: "missing" }];
     expect(resolveAgentProfile(facts(), [], rules)).toMatchObject({ name: "default", model: "sonnet" });
+  });
+});
+
+describe("runner status (PM-57)", () => {
+  const now = Date.parse("2026-01-01T00:00:00Z");
+
+  it("is online within the online window, stale until the stale window, offline after", () => {
+    expect(runnerStatus(new Date(now), now)).toBe("online");
+    expect(runnerStatus(new Date(now - (RUNNER_ONLINE_WINDOW_MS - 1)), now)).toBe("online");
+    expect(runnerStatus(new Date(now - RUNNER_ONLINE_WINDOW_MS), now)).toBe("stale");
+    expect(runnerStatus(new Date(now - (RUNNER_STALE_WINDOW_MS - 1)), now)).toBe("stale");
+    expect(runnerStatus(new Date(now - RUNNER_STALE_WINDOW_MS), now)).toBe("offline");
+  });
+});
+
+describe("secret redaction (PM-57)", () => {
+  it("redacts common token/key shapes but leaves ordinary text alone", () => {
+    expect(redactSecrets("token pm_abcdefghijklmnopqrstuvwxyz01234567 leaked")).toBe(
+      "token [redacted] leaked",
+    );
+    expect(redactSecrets("key sk-ant-api03-abcdefghijklmnopqrstuvwxyz leaked")).toBe("key [redacted] leaked");
+    expect(redactSecrets("Authorization: Bearer abcdefghijklmnopqrstuvwxyz")).toBe(
+      "Authorization: [redacted]",
+    );
+    expect(redactSecrets("gh token ghp_abcdefghijklmnopqrstuvwxyz0123456789 leaked")).toBe(
+      "gh token [redacted] leaked",
+    );
+    expect(redactSecrets("low memory: 2.0 GB available")).toBe("low memory: 2.0 GB available");
   });
 });

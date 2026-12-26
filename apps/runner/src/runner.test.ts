@@ -158,6 +158,36 @@ describe("runner loop (fake API)", () => {
     expect(api.claimRun).toHaveBeenCalledTimes(2); // skipped only the low-memory iteration
   });
 
+  it("reports a new gate problem as a structured event with the next heartbeat (PM-57)", async () => {
+    let low = true;
+    const api = fakeApi();
+    await runRunner({
+      config: config(),
+      api,
+      executor: (async () => ({ status: "succeeded" })) as unknown as Executor,
+      log: quiet,
+      signal: new AbortController().signal,
+      maxIterations: 3,
+      collectStats: fakeStats,
+      resourceCheck: async () => {
+        const r = low ? "only 2.0 GB memory available" : null;
+        low = false;
+        return r;
+      },
+    });
+    // iteration 1 reports no events yet (the problem is discovered after it heartbeats).
+    expect(api.runnerHeartbeat).toHaveBeenNthCalledWith(1, expect.objectContaining({ events: undefined }));
+    // iteration 2 reports the gate problem discovered during iteration 1, once.
+    expect(api.runnerHeartbeat).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        events: [{ type: "gate", message: "only 2.0 GB memory available" }],
+      }),
+    );
+    // iteration 3: no new (changed) problem to report.
+    expect(api.runnerHeartbeat).toHaveBeenNthCalledWith(3, expect.objectContaining({ events: undefined }));
+  });
+
   it("does not claim while open agent PRs are at the cap, logs it once, and resumes below it", async () => {
     let iteration = 0;
     const api = fakeApi();
@@ -273,6 +303,25 @@ describe("runner loop (fake API)", () => {
       collectStats: fakeStats,
     });
     expect(api.claimRun).not.toHaveBeenCalled();
+  });
+
+  it("widens the reported gate problem to cover paused, not just executor preflight (PM-57)", async () => {
+    const api = fakeApi({
+      runnerHeartbeat: vi.fn(async () => ({ runner: {}, paused: true, reason: "owner" })) as never,
+    });
+    await runRunner({
+      config: config(),
+      api,
+      executor: vi.fn() as unknown as Executor,
+      log: quiet,
+      signal: new AbortController().signal,
+      maxIterations: 2,
+      collectStats: fakeStats,
+    });
+    expect(api.runnerHeartbeat).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ lastPreflightProblem: "paused by owner" }),
+    );
   });
 
   it("survives API outages with backoff and recovers", async () => {
@@ -478,6 +527,88 @@ describe("runner loop (fake API)", () => {
     expect(checksWhileRunning.length).toBeGreaterThanOrEqual(2); // before claiming, and again once idle
     expect(checksWhileRunning.every((wasRunning) => wasRunning === false)).toBe(true);
     expect(stats.claimed).toBe(1);
+  });
+
+  it("delivers a drain command via heartbeat, acknowledges it once, and gates claiming once applied (PM-57)", async () => {
+    const acks: (string | undefined)[] = [];
+    let pendingCommand: { type: string } | null = { type: "drain" };
+    let draining = false;
+    const api = fakeApi({
+      runnerHeartbeat: vi.fn(async (input: { ack?: string }) => {
+        acks.push(input.ack);
+        if (input.ack === "drain") {
+          draining = true;
+          pendingCommand = null;
+        }
+        return { runner: {}, paused: false, draining, command: pendingCommand };
+      }) as never,
+    });
+    await runRunner({
+      config: config(),
+      api,
+      executor: vi.fn() as unknown as Executor,
+      log: quiet,
+      signal: new AbortController().signal,
+      maxIterations: 4,
+      collectStats: fakeStats,
+    });
+    // iteration 1: command delivered, not yet acked, draining not yet in effect (claim allowed).
+    // iteration 2: the ack is sent; the server applies it and reports draining: true from then on.
+    expect(acks).toEqual([undefined, "drain", undefined, undefined]);
+    expect(api.claimRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("restart command is acknowledged once, then the loop stops once idle (PM-57)", async () => {
+    const acks: (string | undefined)[] = [];
+    let pendingCommand: { type: string } | null = { type: "restart" };
+    const api = fakeApi({
+      runnerHeartbeat: vi.fn(async (input: { ack?: string }) => {
+        acks.push(input.ack);
+        if (input.ack === "restart") pendingCommand = null;
+        return { runner: {}, paused: false, draining: false, command: pendingCommand };
+      }) as never,
+    });
+    const stats = await runRunner({
+      config: config(),
+      api,
+      executor: vi.fn() as unknown as Executor,
+      log: quiet,
+      signal: new AbortController().signal,
+      maxIterations: 10,
+      collectStats: fakeStats,
+    });
+    expect(acks).toEqual([undefined, "restart"]); // acked exactly once
+    expect(api.claimRun).not.toHaveBeenCalled(); // never claims new work once a restart is requested
+    expect(stats.restartRequested).toBe(true);
+    expect(stats.iterations).toBe(3); // stops the iteration after the ack is confirmed sent
+  });
+
+  it("update_now command is acknowledged once and forces an immediate self-update check, bypassing the throttle (PM-57)", async () => {
+    const acks: (string | undefined)[] = [];
+    let pendingCommand: { type: string } | null = { type: "update_now" };
+    const forceCalls: (boolean | undefined)[] = [];
+    const api = fakeApi({
+      runnerHeartbeat: vi.fn(async (input: { ack?: string }) => {
+        acks.push(input.ack);
+        if (input.ack === "update_now") pendingCommand = null;
+        return { runner: {}, paused: false, draining: false, command: pendingCommand };
+      }) as never,
+    });
+    await runRunner({
+      config: config(),
+      api,
+      executor: vi.fn() as unknown as Executor,
+      log: quiet,
+      signal: new AbortController().signal,
+      maxIterations: 3,
+      collectStats: fakeStats,
+      selfUpdate: async (force) => {
+        forceCalls.push(force);
+        return false;
+      },
+    });
+    expect(acks).toEqual([undefined, "update_now", undefined]); // acked exactly once
+    expect(forceCalls).toEqual([false, true, false]); // forced only on the iteration right after the command arrived
   });
 
   it("stops the loop and reports restartForUpdate when a self-update is applied (PM-43)", async () => {
