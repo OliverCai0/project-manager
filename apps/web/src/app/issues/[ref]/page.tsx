@@ -265,7 +265,12 @@ export default async function IssuePage({ params }: Params) {
           <Field label="Attempts">
             <div className="flex items-center gap-2">
               <span data-testid="issue-attempts">{issue.attemptCount}</span>
-              {issue.attemptCount > 0 ? (
+              {issue.infraCancelCount > 0 ? (
+                <span className="text-xs text-neutral-500" data-testid="issue-infra-cancels">
+                  infra cancels: {issue.infraCancelCount}
+                </span>
+              ) : null}
+              {issue.attemptCount > 0 || issue.infraCancelCount > 0 ? (
                 <form action={resetAttemptsAction.bind(null, issue.ref)}>
                   <button
                     type="submit"

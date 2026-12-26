@@ -362,10 +362,13 @@ async function executeProposedAction(
       const unblock = issue.state === "blocked";
       await updateIssue(tx, actor, action.ref, {
         attemptCount: 0,
+        infraCancelCount: 0,
         ...(unblock ? { state: "todo" as const, assignee: null } : {}),
       });
+      const infraNote =
+        issue.infraCancelCount > 0 ? ` and infra cancels (${issue.infraCancelCount} → 0)` : "";
       await addComment(tx, actor, action.ref, {
-        body: `Owner reset runner attempts (${issue.attemptCount} → 0)${
+        body: `Owner reset runner attempts (${issue.attemptCount} → 0)${infraNote}${
           unblock ? " and moved the issue from blocked back to todo" : ""
         } via chat.`,
       });

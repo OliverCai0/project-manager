@@ -103,6 +103,8 @@ export const UpdateIssueInput = z
     assignee: z.string().max(100).nullable(),
     /** Admin-only (PM-46): reset the attempt counter, e.g. when unblocking an issue by hand. */
     attemptCount: z.number().int().min(0).max(1000),
+    /** Admin-only (PM-51): reset the consecutive infra-cancel streak, e.g. alongside attemptCount. */
+    infraCancelCount: z.number().int().min(0).max(1000),
   })
   .partial();
 export type UpdateIssueInput = z.infer<typeof UpdateIssueInput>;
@@ -574,8 +576,9 @@ export type ClaimChatThreadInput = z.infer<typeof ClaimChatThreadInput>;
 /**
  * Structured changes the chat assistant can propose but never apply itself. The owner confirms
  * each one explicitly; the server then executes it as `user:<login>` via the same services used
- * everywhere else. `update_issue` excludes `attemptCount` — that has its own `reset_attempts` kind
- * so the UI can label it plainly. Nothing here spends money (that's always a separate proposal).
+ * everywhere else. `update_issue` excludes `attemptCount`/`infraCancelCount` — those have their own
+ * `reset_attempts` kind so the UI can label it plainly. Nothing here spends money (that's always a
+ * separate proposal).
  */
 export const PROPOSED_ACTION_KINDS = [
   "update_issue",
@@ -592,7 +595,7 @@ export const ProposedActionSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("update_issue"),
     ref: IssueRef,
-    fields: UpdateIssueInput.omit({ attemptCount: true }),
+    fields: UpdateIssueInput.omit({ attemptCount: true, infraCancelCount: true }),
   }),
   z.object({
     kind: z.literal("add_comment"),

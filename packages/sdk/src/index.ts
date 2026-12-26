@@ -48,6 +48,7 @@ export interface Issue {
   parentId: string | null;
   assignee: string | null;
   attemptCount: number;
+  infraCancelCount: number;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
