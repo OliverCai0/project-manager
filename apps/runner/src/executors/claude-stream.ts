@@ -83,15 +83,17 @@ export function parseStreamLine(line: string, state: StreamState): RunEventInput
         text: typeof d.result === "string" ? d.result : "",
         model: state.model,
         numTurns: d.num_turns as number | undefined,
+        // Keyed by model (PM-66) so steps on different models never collapse into one total.
         usage: {
-          inputTokens: u.input_tokens ?? 0,
-          outputTokens: u.output_tokens ?? 0,
-          cacheReadTokens: u.cache_read_input_tokens ?? 0,
-          cacheWriteTokens: u.cache_creation_input_tokens ?? 0,
-          // With a subscription this is a notional cost reported by the CLI, not a charge.
-          costUsd: typeof d.total_cost_usd === "number" ? d.total_cost_usd : undefined,
-          durationMs: d.duration_ms as number | undefined,
-          model: state.model,
+          [state.model ?? "unknown"]: {
+            inputTokens: u.input_tokens ?? 0,
+            outputTokens: u.output_tokens ?? 0,
+            cacheReadTokens: u.cache_read_input_tokens ?? 0,
+            cacheWriteTokens: u.cache_creation_input_tokens ?? 0,
+            // With a subscription this is a notional cost reported by the CLI, not a charge.
+            costUsd: typeof d.total_cost_usd === "number" ? d.total_cost_usd : undefined,
+            durationMs: d.duration_ms as number | undefined,
+          },
         },
       };
       events.push({

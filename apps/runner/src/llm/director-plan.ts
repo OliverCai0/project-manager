@@ -190,7 +190,7 @@ export async function planNextIssuesViaClaudeMcp(
       );
     }
     const json = JSON.parse(extractJson(result.text));
-    return DirectorPlanSchema.parse(json);
+    return { ...DirectorPlanSchema.parse(json), usage: result.usage };
   } finally {
     await rm(mcpPath, { force: true }).catch(() => {});
   }

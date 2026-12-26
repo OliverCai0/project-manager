@@ -7,6 +7,7 @@
  * (crash, auth error, stall/timeout).
  */
 
+import type { RunUsage } from "@pm/sdk";
 import type { Logger } from "../types";
 import { exec } from "../workspace/exec";
 import { ALLOWED_TOOLS, agentInvocation } from "./claude";
@@ -39,6 +40,8 @@ export function buildConflictPrompt(opts: {
 export interface ResolveConflictsResult {
   ok: boolean;
   error?: string;
+  /** PM-66: cost was incurred whether or not the resolution succeeded. */
+  usage?: RunUsage;
 }
 
 export async function claudeResolveConflicts(opts: {
@@ -99,7 +102,8 @@ export async function claudeResolveConflicts(opts: {
       error: isAuthError(result.text)
         ? `claude auth error: ${result.text}`
         : `agent error: ${result.text.slice(0, 1000)}`,
+      usage: result.usage,
     };
   }
-  return { ok: true };
+  return { ok: true, usage: result.usage };
 }

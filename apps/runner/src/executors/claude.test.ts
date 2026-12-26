@@ -68,7 +68,8 @@ describe("stream parsing", () => {
     );
     expect(st.result).toMatchObject({
       isError: false,
-      usage: { inputTokens: 3, outputTokens: 4, costUsd: 1.5, model: "m" },
+      // usage is keyed by model (PM-66), not collapsed into one flat total.
+      usage: { m: { inputTokens: 3, outputTokens: 4, costUsd: 1.5 } },
     });
     expect(parseStreamLine("not json", st)[0]).toMatchObject({ type: "log" });
   });
@@ -311,8 +312,8 @@ describe("claude executor (fake claude binary + real git)", () => {
     const { c, events, issueComments } = ctx();
     const result = await executor()(c);
     expect(result).toMatchObject({ status: "succeeded", prUrl: "https://github.com/o/r/pull/7" });
-    // usage = worker (100/50) + reviewer (20/10)
-    expect(result.usage).toMatchObject({ inputTokens: 120, outputTokens: 60, model: "claude-test" });
+    // usage = worker (100/50) + reviewer (20/10), summed under the one model both steps used (PM-66)
+    expect(result.usage).toMatchObject({ "claude-test": { inputTokens: 120, outputTokens: 60 } });
     expect(prs[0]?.title).toBe("feat(core): add feature file (T1-7)");
     expect(prs[0]?.body).toContain("Added feature.txt");
     expect(events.map((e) => e.type)).toEqual(expect.arrayContaining(["message", "tool", "validation"]));
@@ -363,6 +364,12 @@ describe("claude executor (fake claude binary + real git)", () => {
 
     const rv = JSON.parse(readFileSync(`${report}.review`, "utf8"));
     expect(rv.args[rv.args.indexOf("--model") + 1]).toBe("sonnet");
+
+    // worker and reviewer usage stay under separate model keys, never collapsed together (PM-66)
+    expect(result.usage).toMatchObject({
+      haiku: { inputTokens: 100, outputTokens: 50 },
+      sonnet: { inputTokens: 20, outputTokens: 10 },
+    });
   });
 
   it("reviewer 'request changes' fails the run with the feedback, after the PR is opened", async () => {

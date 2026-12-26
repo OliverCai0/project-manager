@@ -10,7 +10,7 @@
  *  - computes the daily digest (shipped / blocked / needs-owner) purely from the board + recent
  *    run history, never from the model, and posts it on the MVP epic at most once per UTC day.
  */
-import type { Issue, IssueDraft, RunWithIssue } from "@pm/sdk";
+import type { Issue, IssueDraft, RunUsage, RunWithIssue } from "@pm/sdk";
 import { parseIssueRef, toCreateIssueInput } from "@pm/shared";
 import { sleep } from "./backoff";
 import type { Logger, RunnerApi } from "./types";
@@ -18,6 +18,8 @@ import type { Logger, RunnerApi } from "./types";
 export interface DirectorPlan {
   newIssues: IssueDraft[];
   reprioritizations: { ref: string; priority: number }[];
+  /** PM-66: logged, not persisted — the director isn't tied to a `runs` row. */
+  usage?: RunUsage;
 }
 
 export interface DirectorDigest {
@@ -254,6 +256,7 @@ export async function runDirectorOnce(opts: DirectorRunOptions): Promise<Directo
     skippedDuplicates: result.skippedDuplicates,
     reprioritized: result.reprioritizedRefs,
     digestPosted: result.digestPosted,
+    usage: plan.usage,
   });
   return result;
 }

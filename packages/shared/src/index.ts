@@ -286,18 +286,49 @@ export const RunEventInput = z.object({
 export const AppendRunEventsInput = z.object({ events: z.array(RunEventInput).min(1).max(200) });
 export type AppendRunEventsInput = z.infer<typeof AppendRunEventsInput>;
 
-export const RunUsage = z
+/** Token/cost usage for one model. The cost is notional (PM-66): runs use the Claude subscription,
+ *  so `costUsd` is informational, not a charge. */
+export const ModelUsage = z
   .object({
     inputTokens: z.number().int().min(0).optional(),
     outputTokens: z.number().int().min(0).optional(),
     cacheReadTokens: z.number().int().min(0).optional(),
     cacheWriteTokens: z.number().int().min(0).optional(),
     costUsd: z.number().min(0).optional(),
-    model: z.string().max(100).optional(),
     durationMs: z.number().int().min(0).optional(),
   })
   .partial();
+export type ModelUsage = z.infer<typeof ModelUsage>;
+
+/** Usage keyed by model name, so a run's worker/reviewer/conflict-resolution steps can use
+ *  different models without collapsing their token counts together (PM-66). */
+export const RunUsage = z.record(z.string().max(100), ModelUsage);
 export type RunUsage = z.infer<typeof RunUsage>;
+
+function addNum(a?: number, b?: number): number | undefined {
+  return a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
+}
+
+function mergeModelUsage(a?: ModelUsage, b?: ModelUsage): ModelUsage {
+  if (!a) return b ?? {};
+  if (!b) return a;
+  return {
+    inputTokens: addNum(a.inputTokens, b.inputTokens),
+    outputTokens: addNum(a.outputTokens, b.outputTokens),
+    cacheReadTokens: addNum(a.cacheReadTokens, b.cacheReadTokens),
+    cacheWriteTokens: addNum(a.cacheWriteTokens, b.cacheWriteTokens),
+    costUsd: addNum(a.costUsd, b.costUsd),
+    durationMs: addNum(a.durationMs, b.durationMs),
+  };
+}
+
+/** Combine usage from two steps (e.g. worker + reviewer) into one run's total, per model (PM-66). */
+export function mergeRunUsage(a?: RunUsage, b?: RunUsage): RunUsage | undefined {
+  if (!a || !b) return a ?? b;
+  const out: RunUsage = { ...a };
+  for (const [model, usage] of Object.entries(b)) out[model] = mergeModelUsage(out[model], usage);
+  return out;
+}
 
 export const FinishRunInput = z.object({
   status: z.enum(["succeeded", "failed", "cancelled"]),
@@ -308,6 +339,12 @@ export const FinishRunInput = z.object({
   usage: RunUsage.optional(),
 });
 export type FinishRunInput = z.infer<typeof FinishRunInput>;
+
+/** Additively merges usage into a run's existing `usage` regardless of run status (PM-66,
+ *  PM-62 PR keeper): conflict-resolution steps run after the run that opened the PR has
+ *  already finished. */
+export const AddRunUsageInput = z.object({ usage: RunUsage });
+export type AddRunUsageInput = z.infer<typeof AddRunUsageInput>;
 
 export const SetPauseInput = z.object({ paused: z.boolean(), reason: z.string().max(500).optional() });
 export type SetPauseInput = z.infer<typeof SetPauseInput>;

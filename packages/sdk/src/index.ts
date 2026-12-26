@@ -154,7 +154,7 @@ export interface Run {
   prUrl: string | null;
   summary: string | null;
   error: string | null;
-  usage: Record<string, unknown> | null;
+  usage: RunUsage | null;
   /** Agent profile name and model resolved at claim time (PM-38). */
   profile: string | null;
   model: string | null;
@@ -175,15 +175,18 @@ export interface RunEventInput {
   data?: Record<string, unknown>;
 }
 
-export interface RunUsage {
+/** Token/cost usage for one model; the cost is notional (PM-66: runs use the subscription). */
+export interface ModelUsage {
   inputTokens?: number;
   outputTokens?: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
   costUsd?: number;
-  model?: string;
   durationMs?: number;
 }
+
+/** Usage keyed by model name, so steps using different models stay distinguishable (PM-66). */
+export type RunUsage = Record<string, ModelUsage>;
 
 export class PmApiError extends Error {
   constructor(
@@ -390,6 +393,11 @@ export class PmClient {
     },
   ) {
     return this.req<Run>("POST", `/runs/${runId}/finish`, input);
+  }
+  /** Additively merges usage into a run regardless of status (PM-66: e.g. the PR keeper's
+   *  conflict-resolution step, which runs after the run that opened the PR has finished). */
+  addRunUsage(runId: string, usage: RunUsage) {
+    return this.req<Run>("POST", `/runs/${runId}/usage`, { usage });
   }
 
   // documents

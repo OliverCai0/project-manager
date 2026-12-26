@@ -23,11 +23,13 @@ import {
   settings,
 } from "@pm/db";
 import {
+  type AddRunUsageInput,
   type AppendRunEventsInput,
   type ClaimRunInput,
   type FinishRunInput,
   isInfraError,
   MAX_RUN_ATTEMPTS,
+  mergeRunUsage,
   type ResolvedAgentProfile,
   RUN_LEASE_SECONDS,
   RUNNER_ONLINE_WINDOW_MS,
@@ -543,6 +545,21 @@ export async function finishRun(db: Db, principal: string, runId: string, input:
         input.status === "cancelled" && isInfraError(reason),
       );
     }
+    return updated;
+  });
+}
+
+/** Additively merges usage into a run regardless of its status (PM-66: the PR keeper's
+ *  conflict-resolution step runs after the run that opened the PR has already finished). */
+export async function addRunUsage(db: Db, principal: string, runId: string, input: AddRunUsageInput) {
+  return db.transaction(async (tx) => {
+    const run = await getOwnedRun(tx, runId, principal);
+    const [updated] = await tx
+      .update(runs)
+      .set({ usage: mergeRunUsage(run.usage ?? undefined, input.usage) ?? null })
+      .where(eq(runs.id, run.id))
+      .returning();
+    if (!updated) throw notFound(`Run ${runId}`);
     return updated;
   });
 }

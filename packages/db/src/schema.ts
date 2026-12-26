@@ -11,6 +11,7 @@ import {
   type ProposedAction,
   RISK_LEVELS,
   RUN_STATUSES,
+  type RunUsage,
   TRUST_LEVELS,
 } from "@pm/shared";
 import { sql } from "drizzle-orm";
@@ -311,7 +312,7 @@ export const runs = pgTable(
     prUrl: text("pr_url"),
     summary: text("summary"),
     error: text("error"),
-    usage: jsonb("usage").$type<Record<string, unknown>>(),
+    usage: jsonb("usage").$type<RunUsage>(),
     /** Agent profile name and model resolved at claim time (PM-38). */
     profile: text("profile"),
     model: text("model"),

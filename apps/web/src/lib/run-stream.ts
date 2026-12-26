@@ -1,4 +1,4 @@
-import { ACTIVE_RUN_STATUSES, type RunStatus } from "@pm/shared";
+import { ACTIVE_RUN_STATUSES, type RunStatus, type RunUsage } from "@pm/shared";
 
 /** Run event row as serialized over the API/props boundary. */
 export interface RunEventDto {
@@ -23,6 +23,8 @@ export interface RunDto {
   runnerName: string | null;
   profile: string | null;
   model: string | null;
+  /** Keyed by model name (PM-66); notional cost only — runs use the Claude subscription. */
+  usage: RunUsage | null;
   issueRef: string;
   issueTitle: string;
   createdAt: string;

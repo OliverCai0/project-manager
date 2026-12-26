@@ -74,7 +74,10 @@ describe("planNextIssuesViaClaudeMcp (fake claude binary)", () => {
         exec: nodeExec,
       },
     );
-    expect(plan).toEqual({ newIssues: [], reprioritizations: [] });
+    expect(plan).toMatchObject({ newIssues: [], reprioritizations: [] });
+    // usage from the stream result is threaded through, keyed by model (PM-66); logged, not
+    // persisted — the director isn't tied to a `runs` row.
+    expect(plan.usage).toMatchObject({ "claude-director-test": { inputTokens: 10, outputTokens: 5 } });
 
     const r = JSON.parse(readFileSync(report, "utf8"));
     expect(r.sawAnthropicKey).toBe(false); // subscription only, never a metered key

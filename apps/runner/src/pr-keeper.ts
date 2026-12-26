@@ -24,7 +24,7 @@
  */
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { Issue } from "@pm/sdk";
+import type { Issue, RunUsage } from "@pm/sdk";
 import { sleep } from "./backoff";
 import { isCodingRunActive as defaultIsCodingRunActive } from "./llm/active-run-tracker";
 import type { Logger, RunnerApi } from "./types";
@@ -70,11 +70,11 @@ export type ResolveConflicts = (opts: {
   prNumber: number;
   conflictFiles: string[];
   signal?: AbortSignal;
-}) => Promise<{ ok: boolean; error?: string }>;
+}) => Promise<{ ok: boolean; error?: string; usage?: RunUsage }>;
 
 export interface KeeperDeps {
   github: KeeperGitHubClient;
-  api: Pick<RunnerApi, "getIssue" | "updateIssue" | "addComment">;
+  api: Pick<RunnerApi, "getIssue" | "updateIssue" | "addComment" | "listRuns" | "addRunUsage">;
   log: Logger;
   /** Local checkout `git worktree add` runs against (same one the pipeline uses). */
   repo: string;
@@ -202,6 +202,30 @@ async function handleConflict(pr: KeeperPr, issueRef: string, deps: KeeperDeps):
     if (attemptNum >= MAX_CONFLICT_ATTEMPTS) await alertOwner(pr, issueRef, conflictFiles, reason, deps);
   };
 
+  // Cost was incurred whether or not the resolution succeeded, so this records usage regardless
+  // (PM-66); the run that opened the PR has already finished, so this merges into its totals
+  // rather than reopening it. Best-effort: a lookup/record failure must never block the keeper.
+  const recordUsage = async (usage: RunUsage | undefined) => {
+    if (!usage) return;
+    try {
+      const runs = await deps.api.listRuns({ issueRef, limit: 10 });
+      const run = runs.find((r) => r.branch === pr.branch);
+      if (!run) {
+        deps.log.warn("pr-keeper: could not find the run that opened this PR to record usage", {
+          pr: pr.number,
+          issueRef,
+        });
+        return;
+      }
+      await deps.api.addRunUsage(run.id, usage);
+    } catch (err) {
+      deps.log.warn("pr-keeper: failed to record conflict-resolution usage", {
+        pr: pr.number,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
   try {
     await mkdir(deps.workRoot, { recursive: true });
     await run("git", ["fetch", remote, pr.branch], deps.repo, deps.signal);
@@ -244,7 +268,7 @@ async function handleConflict(pr: KeeperPr, issueRef: string, deps: KeeperDeps):
     }
 
     const before = porcelainPaths(await run("git", ["status", "--porcelain=v1"], dir));
-    let resolved: { ok: boolean; error?: string };
+    let resolved: { ok: boolean; error?: string; usage?: RunUsage };
     try {
       resolved = await deps.resolveConflicts({
         dir,
@@ -256,6 +280,7 @@ async function handleConflict(pr: KeeperPr, issueRef: string, deps: KeeperDeps):
     } catch (err) {
       resolved = { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
+    await recordUsage(resolved.usage);
     if (!resolved.ok) {
       await giveUp(resolved.error ?? "conflict-resolution agent reported failure");
       return;

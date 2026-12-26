@@ -178,7 +178,7 @@ describe("claudeReviewStep (fake claude binary)", () => {
     const review = await claudeReviewStep(c, dir, input);
     expect(review.verdict).toBe("approve");
     expect(review.criteria[0]).toMatchObject({ verdict: "pass" });
-    expect(review.usage).toMatchObject({ inputTokens: 20, outputTokens: 10 });
+    expect(review.usage).toMatchObject({ "claude-test": { inputTokens: 20, outputTokens: 10 } });
     // reviewer events are visible in the run timeline, prefixed
     expect(events.some((e) => e.message.startsWith("reviewer: "))).toBe(true);
     // invocation was read-only: no edit permission mode, no MCP config, no ANTHROPIC key

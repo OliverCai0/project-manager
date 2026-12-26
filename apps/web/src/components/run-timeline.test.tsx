@@ -15,6 +15,7 @@ const run = (over: Partial<RunDto> = {}): RunDto => ({
   runnerName: "mac",
   profile: "default",
   model: "sonnet",
+  usage: null,
   issueRef: "PM-17",
   issueTitle: "Live run timeline",
   createdAt: "2026-12-14T00:00:00.000Z",

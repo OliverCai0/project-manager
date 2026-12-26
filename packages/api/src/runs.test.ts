@@ -319,7 +319,7 @@ describe("run lifecycle", () => {
       status: "succeeded",
       prUrl: "https://github.com/o/r/pull/1",
       summary: "done",
-      usage: { inputTokens: 10, outputTokens: 5, model: "claude" },
+      usage: { claude: { inputTokens: 10, outputTokens: 5 } },
     });
     expect(fin.body).toMatchObject({ status: "succeeded", prUrl: "https://github.com/o/r/pull/1" });
     expect((await call("GET", `/issues/${i.ref}`)).body).toMatchObject({
@@ -329,6 +329,29 @@ describe("run lifecycle", () => {
     expect((await call("POST", `/runs/${run.id}/finish`, { status: "failed" })).status).toBe(409);
     const hb = await call("POST", `/runs/${run.id}/heartbeat`, {});
     expect(hb.body.continue).toBe(false);
+  });
+
+  it("usage can be additively merged onto a run even after it finished (PM-66: PR keeper conflict resolution)", async () => {
+    const key = await newApp();
+    await issue(key, { title: "ship" });
+    const { run } = (await claim(key)).body;
+    await call("POST", `/runs/${run.id}/finish`, {
+      status: "succeeded",
+      summary: "done",
+      usage: { claude: { inputTokens: 10, outputTokens: 5 } },
+    });
+    const added = await call("POST", `/runs/${run.id}/usage`, {
+      usage: { claude: { inputTokens: 1 }, haiku: { inputTokens: 2 } },
+    });
+    expect(added.status).toBe(200);
+    expect(added.body.usage).toEqual({
+      claude: { inputTokens: 11, outputTokens: 5 },
+      haiku: { inputTokens: 2 },
+    });
+    expect((await call("GET", `/runs/${run.id}`)).body.usage).toEqual(added.body.usage);
+    expect((await call("POST", `/runs/${run.id}/usage`, { usage: { claude: {} } }, "other")).status).toBe(
+      403,
+    );
   });
 
   it("failure re-queues the issue and blocks it after 3 attempts", async () => {
