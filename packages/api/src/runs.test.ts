@@ -43,6 +43,7 @@ beforeAll(async () => {
   await mkToken("owner", "user:owner", ["admin"]);
   await mkToken("runner", "runner:mac", ["read", "write"]);
   await mkToken("other", "runner:other", ["read", "write"]);
+  await mkToken("agent", "agent:worker", ["read", "write"]);
   expect((await call("POST", "/runners/heartbeat", { name: "mac", hostname: "mbp" })).status).toBe(200);
   expect((await call("POST", "/runners/heartbeat", { name: "other" }, "other")).status).toBe(200);
 });
@@ -140,6 +141,91 @@ describe("runner resource stats (PM-36)", () => {
     expect(afterPrune.map((s) => s.availableMemoryBytes)).toEqual([4]);
 
     vi.useRealTimers();
+  });
+});
+
+describe("runner remote control (PM-57)", () => {
+  it("delivers a command once via heartbeat, the runner acknowledges it, and it shows as done", async () => {
+    await call("POST", "/runners/heartbeat", { name: "ctrl-drain" });
+    const issued = await call("POST", "/runners/ctrl-drain/commands", { command: "drain" }, "owner");
+    expect(issued.status).toBe(200);
+    expect(issued.body).toMatchObject({ pendingCommand: "drain" });
+
+    // Delivered (and redelivered, since it hasn't been acked yet) via the heartbeat response.
+    const hb1 = await call("POST", "/runners/heartbeat", { name: "ctrl-drain" });
+    expect(hb1.body).toMatchObject({ draining: false, command: { type: "drain" } });
+    const hb2 = await call("POST", "/runners/heartbeat", { name: "ctrl-drain" });
+    expect(hb2.body.command).toMatchObject({ type: "drain" });
+
+    // The runner acknowledges it on its next heartbeat.
+    const hb3 = await call("POST", "/runners/heartbeat", { name: "ctrl-drain", ack: "drain" });
+    expect(hb3.body).toMatchObject({ draining: true, command: null });
+
+    const { body } = await call("GET", "/runners");
+    const r = body.runners.find((x: { name: string }) => x.name === "ctrl-drain");
+    expect(r).toMatchObject({ draining: true, lastCommand: "drain", pendingCommand: null });
+
+    // Resume: another command, delivered once, acked, draining flips back off.
+    await call("POST", "/runners/ctrl-drain/commands", { command: "resume" }, "owner");
+    await call("POST", "/runners/heartbeat", { name: "ctrl-drain", ack: "resume" });
+    const after = await call("GET", "/runners");
+    expect(after.body.runners.find((x: { name: string }) => x.name === "ctrl-drain")).toMatchObject({
+      draining: false,
+      lastCommand: "resume",
+    });
+  });
+
+  it("restart/update_now are delivered and acked without changing draining", async () => {
+    await call("POST", "/runners/heartbeat", { name: "ctrl-restart" });
+    await call("POST", "/runners/ctrl-restart/commands", { command: "restart" }, "owner");
+    const hb = await call("POST", "/runners/heartbeat", { name: "ctrl-restart" });
+    expect(hb.body.command).toMatchObject({ type: "restart" });
+    await call("POST", "/runners/heartbeat", { name: "ctrl-restart", ack: "restart" });
+    const { body } = await call("GET", "/runners");
+    expect(body.runners.find((x: { name: string }) => x.name === "ctrl-restart")).toMatchObject({
+      draining: false,
+      lastCommand: "restart",
+      pendingCommand: null,
+    });
+  });
+
+  it("only user: principals can issue commands; agent and runner tokens get 403", async () => {
+    await call("POST", "/runners/heartbeat", { name: "ctrl-forbidden" });
+    expect(
+      (await call("POST", "/runners/ctrl-forbidden/commands", { command: "drain" }, "agent")).status,
+    ).toBe(403);
+    expect(
+      (await call("POST", "/runners/ctrl-forbidden/commands", { command: "drain" }, "runner")).status,
+    ).toBe(403);
+    expect(
+      (await call("POST", "/runners/ctrl-forbidden/commands", { command: "drain" }, "owner")).status,
+    ).toBe(200);
+  });
+
+  it("records a structured event feed that never leaks a secret-looking value", async () => {
+    await call("POST", "/runners/heartbeat", { name: "ctrl-events" });
+    await call("POST", "/runners/heartbeat", {
+      name: "ctrl-events",
+      events: [{ type: "gate", message: "token pm_abcdefghijklmnopqrstuvwxyz01234567 leaked" }],
+    });
+    const { body } = await call("GET", "/runners/ctrl-events/events");
+    const gateEvent = body.events.find((e: { type: string }) => e.type === "gate");
+    expect(gateEvent.message).not.toMatch(/pm_[A-Za-z0-9_-]{20,}/);
+    expect(gateEvent.message).toBe("token [redacted] leaked");
+  });
+
+  it("keeps only the last ~50 runner events", async () => {
+    await call("POST", "/runners/heartbeat", { name: "ctrl-prune" });
+    for (let i = 0; i < 55; i++) {
+      await call("POST", "/runners/heartbeat", {
+        name: "ctrl-prune",
+        events: [{ type: "gate", message: `problem ${i}` }],
+      });
+    }
+    const { body } = await call("GET", "/runners/ctrl-prune/events");
+    expect(body.events).toHaveLength(50);
+    expect(body.events.at(-1).message).toBe("problem 54");
+    expect(body.events[0].message).toBe("problem 5");
   });
 });
 

@@ -16,6 +16,7 @@ import {
   issues,
   type Run,
   runEvents,
+  runnerEvents,
   runnerSamples,
   runners,
   runs,
@@ -29,13 +30,17 @@ import {
   MAX_RUN_ATTEMPTS,
   type ResolvedAgentProfile,
   RUN_LEASE_SECONDS,
+  RUNNER_ONLINE_WINDOW_MS,
   type RunHeartbeatInput,
+  type RunnerCommand,
   type RunnerHeartbeatInput,
   type RunStatus,
+  redactSecrets,
+  runnerStatus,
   type SetPauseInput,
   UNCLAIMABLE_LABELS,
 } from "@pm/shared";
-import { and, asc, desc, eq, gt, inArray, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt, notInArray, sql } from "drizzle-orm";
 import { ApiError, conflict, notFound } from "../errors";
 import { recordActivity } from "./activity";
 import { type IssueDto, resolveIssue } from "./issues";
@@ -49,6 +54,8 @@ const SAMPLE_INTERVAL_MS = 60_000;
 const SAMPLE_RETENTION_MS = 7 * 24 * 60 * 60_000;
 /** After this many *consecutive* infra-classified cancellations an issue is blocked (PM-47). */
 const MAX_INFRA_CANCELS = Math.max(1, Number(process.env.PM_MAX_INFRA_CANCELS) || 5);
+/** Keep only the last ~50 structured runner events (PM-57). */
+const MAX_RUNNER_EVENTS = 50;
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
@@ -82,6 +89,23 @@ export async function setPauseState(db: Db, actor: string, input: SetPauseInput)
 
 // ---------- runners ----------
 
+/** Appends a redacted structured event and prunes to the last ~50 for this runner (PM-57). */
+async function insertRunnerEvent(db: Db | Tx, runnerId: string, type: string, message: string) {
+  await db.insert(runnerEvents).values({ runnerId, type, message: redactSecrets(message) });
+  const keep = await db
+    .select({ id: runnerEvents.id })
+    .from(runnerEvents)
+    .where(eq(runnerEvents.runnerId, runnerId))
+    .orderBy(desc(runnerEvents.id))
+    .limit(MAX_RUNNER_EVENTS);
+  const keepIds = keep.map((r) => r.id);
+  if (keepIds.length === MAX_RUNNER_EVENTS) {
+    await db
+      .delete(runnerEvents)
+      .where(and(eq(runnerEvents.runnerId, runnerId), notInArray(runnerEvents.id, keepIds)));
+  }
+}
+
 export async function runnerHeartbeat(db: Db, principal: string, input: RunnerHeartbeatInput) {
   const [existing] = await db.select().from(runners).where(eq(runners.name, input.name)).limit(1);
   if (existing && existing.principal !== principal) {
@@ -105,12 +129,41 @@ export async function runnerHeartbeat(db: Db, principal: string, input: RunnerHe
     activeRunsCount: stats?.activeRuns ?? null,
     lastPreflightProblem: input.lastPreflightProblem ?? null,
   };
-  const [runner] = await db
+  let [runner] = await db
     .insert(runners)
     .values(values)
     .onConflictDoUpdate({ target: runners.name, set: values })
     .returning();
   if (!runner) throw new Error("upsert failed");
+
+  // Acknowledge a command delivered by a previous heartbeat response (PM-57): only once, and only
+  // the command actually pending (an ack for a since-superseded command is ignored).
+  if (input.ack && runner.pendingCommand === input.ack) {
+    const draining = input.ack === "drain" ? true : input.ack === "resume" ? false : runner.draining;
+    const [acked] = await db
+      .update(runners)
+      .set({
+        draining,
+        pendingCommand: null,
+        pendingCommandAt: null,
+        lastCommand: input.ack,
+        lastCommandAt: now,
+        lastCommandBy: runner.pendingCommandBy,
+      })
+      .where(eq(runners.id, runner.id))
+      .returning();
+    if (acked) runner = acked;
+    await insertRunnerEvent(db, runner.id, "command", `${input.ack} acknowledged by runner`);
+    await recordActivity(db, {
+      actor: principal,
+      type: "runner.command.acked",
+      data: { runner: runner.name, command: input.ack },
+    });
+  }
+
+  for (const e of input.events ?? []) {
+    await insertRunnerEvent(db, runner.id, e.type, e.message);
+  }
 
   if (stats) {
     const [lastSample] = await db
@@ -135,11 +188,15 @@ export async function runnerHeartbeat(db: Db, principal: string, input: RunnerHe
     .delete(runnerSamples)
     .where(lt(runnerSamples.createdAt, new Date(now.getTime() - SAMPLE_RETENTION_MS)));
 
-  return { runner, ...(await getPauseState(db)) };
+  return {
+    runner,
+    draining: runner.draining,
+    command: runner.pendingCommand
+      ? { type: runner.pendingCommand as RunnerCommand, issuedAt: runner.pendingCommandAt }
+      : null,
+    ...(await getPauseState(db)),
+  };
 }
-
-/** A runner is "online" if it heartbeated within this window (daemon beats every ~30s). */
-const RUNNER_ONLINE_WINDOW_MS = 2 * 60_000;
 
 export async function listRunners(db: Db) {
   const rows = await db.select().from(runners).orderBy(asc(runners.name));
@@ -160,6 +217,7 @@ export async function listRunners(db: Db) {
     .where(inArray(runs.status, ["claimed", "running"]));
   return rows.map((r) => ({
     ...r,
+    status: runnerStatus(r.lastHeartbeatAt),
     online: Date.now() - r.lastHeartbeatAt.getTime() < RUNNER_ONLINE_WINDOW_MS,
     activeRuns: active
       .filter((a) => a.runnerId === r.id)
@@ -169,6 +227,39 @@ export async function listRunners(db: Db) {
         issueTitle: title,
       })),
   }));
+}
+
+/**
+ * Owner-only remote control (PM-57): queues a command for delivery on the runner's next
+ * heartbeat. Overwrites any not-yet-acknowledged command (the owner's latest click wins).
+ */
+export async function issueRunnerCommand(db: Db, actor: string, name: string, command: RunnerCommand) {
+  if (!actor.startsWith("user:")) {
+    throw new ApiError(403, "forbidden", "Only the owner can control runners");
+  }
+  const [runner] = await db.select().from(runners).where(eq(runners.name, name)).limit(1);
+  if (!runner) throw notFound(`Runner ${name}`);
+  const [updated] = await db
+    .update(runners)
+    .set({ pendingCommand: command, pendingCommandAt: new Date(), pendingCommandBy: actor })
+    .where(eq(runners.id, runner.id))
+    .returning();
+  if (!updated) throw new Error("update failed");
+  await insertRunnerEvent(db, runner.id, "command", `${command} requested by ${actor}`);
+  await recordActivity(db, { actor, type: "runner.command.issued", data: { runner: name, command } });
+  return updated;
+}
+
+export async function listRunnerEvents(db: Db, name: string, limit = 50) {
+  const [runner] = await db.select({ id: runners.id }).from(runners).where(eq(runners.name, name)).limit(1);
+  if (!runner) throw notFound(`Runner ${name}`);
+  const rows = await db
+    .select()
+    .from(runnerEvents)
+    .where(eq(runnerEvents.runnerId, runner.id))
+    .orderBy(desc(runnerEvents.id))
+    .limit(limit);
+  return rows.reverse();
 }
 
 export type RunnerDto = Awaited<ReturnType<typeof listRunners>>[number];

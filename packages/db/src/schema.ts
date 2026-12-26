@@ -188,9 +188,39 @@ export const runners = pgTable(
     activeRunsCount: integer("active_runs_count"),
     /** Reason the last preflight health check failed, or null when healthy or never run. */
     lastPreflightProblem: text("last_preflight_problem"),
+    /** Owner-requested: finish the current run, claim nothing new (PM-57). Authoritative; echoed with every heartbeat. */
+    draining: boolean("draining").notNull().default(false),
+    /** A command queued for delivery on the runner's next heartbeat (PM-57), or null. */
+    pendingCommand: text("pending_command"),
+    pendingCommandAt: timestamp("pending_command_at", { withTimezone: true }),
+    /** Principal (always "user:<login>") that issued `pendingCommand`. */
+    pendingCommandBy: text("pending_command_by"),
+    /** Most recently acknowledged command, for "shown as done" display. */
+    lastCommand: text("last_command"),
+    lastCommandAt: timestamp("last_command_at", { withTimezone: true }),
+    lastCommandBy: text("last_command_by"),
     ...timestamps,
   },
   (t) => [uniqueIndex("runners_name_uq").on(t.name)],
+);
+
+/**
+ * Last ~50 structured runner lifecycle events (PM-57): command issued/acked, reported gate
+ * problems. Type + message only — messages are redacted server-side before insert, never raw
+ * stdout.
+ */
+export const runnerEvents = pgTable(
+  "runner_events",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    runnerId: uuid("runner_id")
+      .notNull()
+      .references(() => runners.id, { onDelete: "cascade" }),
+    type: text("type").notNull(),
+    message: text("message").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("runner_events_runner_idx").on(t.runnerId, t.id)],
 );
 
 /**
@@ -441,6 +471,7 @@ export type Activity = typeof activity.$inferSelect;
 export type ApiToken = typeof apiTokens.$inferSelect;
 export type Runner = typeof runners.$inferSelect;
 export type RunnerSample = typeof runnerSamples.$inferSelect;
+export type RunnerEvent = typeof runnerEvents.$inferSelect;
 export type Run = typeof runs.$inferSelect;
 export type RunEvent = typeof runEvents.$inferSelect;
 export type Document = typeof documents.$inferSelect;
