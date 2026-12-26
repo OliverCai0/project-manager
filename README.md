@@ -51,8 +51,9 @@ All endpoints except `/health` require `Authorization: Bearer pm_...` (or a sign
 ## Owner alerts (PM-55)
 
 Phone notifications when something needs you: a runner offline (no heartbeat for 10 min), a runner
-online but idle for an hour while work is ready, an issue blocked, or an active issue labeled
-`needs-owner`. One notification when a condition starts and one when it clears; history at `/alerts`.
+online but idle for an hour while work is ready, an issue blocked, an active issue labeled
+`needs-owner`, a failed post-merge production smoke check, or (quietly) an empty work queue for 2h+.
+If production itself is unreachable, the workflow notifies directly (once per outage). One notification when a condition starts and one when it clears; history at `/alerts`.
 
 Setup (secrets never go in this repo):
 
@@ -63,5 +64,6 @@ Setup (secrets never go in this repo):
 3. Create a token whose only scope is `alerts` (it can't read or change anything else):
    `DATABASE_URL=<prod> pnpm --filter @pm/db token:create --name alerts --principal service:alerts --scopes alerts`
 4. Store it as the GitHub Actions secret `PM_ALERTS_TOKEN` (`gh secret set PM_ALERTS_TOKEN`).
-   The `Owner alerts` workflow then calls `POST /api/v1/alerts/check` every ~10 minutes.
+   The `Owner alerts` workflow then calls `POST /api/v1/alerts/check` every ~10 minutes. Also set
+   the Actions secret `NTFY_TOPIC_URL` (same value as in Vercel) for the production-unreachable fallback.
 5. Test: Actions → Owner alerts → Run workflow, or press **Run check now** on `/alerts`.
