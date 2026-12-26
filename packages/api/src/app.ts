@@ -34,6 +34,7 @@ import { ApiError, fromZod } from "./errors";
 import { handleMcpRequest } from "./mcp";
 import { hasScope, type Principal } from "./principal";
 import { listIssueActivity } from "./services/activity";
+import { checkAlerts, listAlerts, type Notifier, notifierFromEnv } from "./services/alerts";
 import {
   countIssuesByState,
   createApp as createAppRecord,
@@ -106,6 +107,11 @@ export interface CreateApiOptions {
   basePath?: string;
   /** Tuning for the run-events SSE stream (tests use tiny values). */
   sse?: SseOptions;
+  /**
+   * Delivers owner alerts (PM-55). Defaults to ntfy when NTFY_TOPIC_URL is set; otherwise alerts are
+   * still recorded (and shown in the UI) but delivery is reported as failed and retried next check.
+   */
+  getNotifier?: () => Notifier;
 }
 
 type Env = { Variables: { principal: Principal } };
@@ -180,6 +186,7 @@ export function createApi(opts: CreateApiOptions) {
   const read = requireScope("read");
   const write = requireScope("write");
   const admin = requireScope("admin");
+  const alertsScope = requireScope("alerts");
 
   app.use("*", async (c, next) => {
     if (c.req.path.endsWith("/health")) return next();
@@ -413,6 +420,20 @@ export function createApi(opts: CreateApiOptions) {
   app.delete("/profile-rules/:id", admin, async (c) =>
     c.json(await deleteProfileRule(opts.getDb(), c.get("principal").id, c.req.param("id"))),
   );
+
+  // ---- owner alerts (PM-55) ----
+  app.post("/alerts/check", alertsScope, async (c) => {
+    const notify = (opts.getNotifier ?? notifierFromEnv)();
+    const baseUrl = process.env.PM_PUBLIC_URL ?? new URL(c.req.url).origin;
+    return c.json(await checkAlerts(opts.getDb(), { notify, baseUrl }));
+  });
+
+  app.get("/alerts", read, async (c) => {
+    const limit = Number(c.req.query("limit") ?? 100);
+    return c.json({
+      alerts: await listAlerts(opts.getDb(), { limit: Number.isFinite(limit) ? limit : 100 }),
+    });
+  });
 
   // ---- runners & runs ----
   app.get("/runners", read, async (c) => c.json({ runners: await listRunners(opts.getDb()) }));

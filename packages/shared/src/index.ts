@@ -26,9 +26,13 @@ export type TrustLevel = z.infer<typeof TrustLevel>;
 /** 0 = none, 1 = urgent, 2 = high, 3 = medium, 4 = low (Linear convention). */
 export const Priority = z.number().int().min(0).max(4);
 
-export const TOKEN_SCOPES = ["read", "write", "admin"] as const;
+/** `alerts` lets a scheduled job trigger the owner-alert check (PM-55) and nothing else. */
+export const TOKEN_SCOPES = ["read", "write", "admin", "alerts"] as const;
 export const TokenScope = z.enum(TOKEN_SCOPES);
 export type TokenScope = z.infer<typeof TokenScope>;
+
+export const ALERT_STATUSES = ["firing", "resolved"] as const;
+export type AlertStatus = (typeof ALERT_STATUSES)[number];
 
 export const DOC_KINDS = ["north_star", "design", "spec", "adr", "note"] as const;
 export const DocKind = z.enum(DOC_KINDS);
