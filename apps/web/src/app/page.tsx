@@ -3,6 +3,7 @@ import { getDb } from "@pm/db";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getOwnerLogin, signOut } from "@/auth";
+import { PaletteButton } from "@/components/command-palette";
 import { FilterBar } from "@/components/filter-bar";
 import { IssueList } from "@/components/issue-list";
 import { filterFormValues, hasActiveFilters, parseIssueFilters } from "@/lib/issue-filters";
@@ -29,6 +30,7 @@ export default async function Home({
       <header className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-2 sm:mb-8">
         <h1 className="text-xl font-semibold text-neutral-100">Project Manager</h1>
         <div className="flex flex-1 flex-wrap items-center gap-x-4 gap-y-2 sm:ml-auto sm:flex-initial">
+          <PaletteButton />
           <Link href="/digest" className="text-sm text-neutral-400 hover:text-neutral-100">
             Digest
           </Link>
