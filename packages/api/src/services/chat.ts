@@ -226,6 +226,11 @@ async function findExistingIssueRef(db: Db, appId: string, ref: string): Promise
  * best-effort resolves the draft's free-text dependency mentions against existing issues in the
  * app. Restricted to the owner (a `user:` principal) — this is the one action in the chat flow
  * that actually creates something, so it is the confirmation gate the acceptance criteria require.
+ *
+ * Two near-simultaneous calls for the same draft must create exactly one issue. We claim the
+ * draft with a conditional update (`draftStatus='proposed' -> 'created'`) inside the same
+ * transaction as the issue insert; only the caller whose UPDATE actually matches a row (i.e. the
+ * first to commit) proceeds, the other sees 0 rows affected and gets a 409.
  */
 export async function createIssueFromDraft(
   db: Db,
@@ -246,27 +251,35 @@ export async function createIssueFromDraft(
   if (message.role !== "assistant" || !message.draft) throw badRequest("Message has no draft to create");
   if (message.draftStatus !== "proposed") throw conflict(`Draft is already ${message.draftStatus}`);
 
-  const issue = await createIssue(db, actor, thread.appKey, toCreateIssueInput(message.draft));
+  const draft = message.draft;
 
-  const dependenciesAdded: string[] = [];
-  const dependenciesUnresolved: string[] = [];
-  const added = new Set<string>();
-  for (const dep of message.draft.dependencies) {
-    const blocker = await findExistingIssueRef(db, thread.appId, dep);
-    if (!blocker || blocker.id === issue.id) {
-      dependenciesUnresolved.push(dep);
-      continue;
+  return db.transaction(async (tx) => {
+    const [claimed] = await tx
+      .update(chatMessages)
+      .set({ draftStatus: "created" })
+      .where(and(eq(chatMessages.id, message.id), eq(chatMessages.draftStatus, "proposed")))
+      .returning({ id: chatMessages.id });
+    if (!claimed) throw conflict("Draft is already created");
+
+    const issue = await createIssue(tx, actor, thread.appKey, toCreateIssueInput(draft));
+
+    const dependenciesAdded: string[] = [];
+    const dependenciesUnresolved: string[] = [];
+    const added = new Set<string>();
+    for (const dep of draft.dependencies) {
+      const blocker = await findExistingIssueRef(tx, thread.appId, dep);
+      if (!blocker || blocker.id === issue.id) {
+        dependenciesUnresolved.push(dep);
+        continue;
+      }
+      if (added.has(blocker.ref)) continue; // multiple mentions (ref + title) resolving to the same issue
+      added.add(blocker.ref);
+      await addDependency(tx, actor, issue.ref, blocker.ref);
+      dependenciesAdded.push(blocker.ref);
     }
-    if (added.has(blocker.ref)) continue; // multiple mentions (ref + title) resolving to the same issue
-    added.add(blocker.ref);
-    await addDependency(db, actor, issue.ref, blocker.ref);
-    dependenciesAdded.push(blocker.ref);
-  }
 
-  await db
-    .update(chatMessages)
-    .set({ draftStatus: "created", draftIssueRef: issue.ref })
-    .where(eq(chatMessages.id, message.id));
+    await tx.update(chatMessages).set({ draftIssueRef: issue.ref }).where(eq(chatMessages.id, message.id));
 
-  return { issue, dependenciesAdded, dependenciesUnresolved };
+    return { issue, dependenciesAdded, dependenciesUnresolved };
+  });
 }
