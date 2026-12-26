@@ -8,6 +8,7 @@ import {
   listRuns,
   listSubIssues,
   resolveIssue,
+  resolveProfileForIssue,
 } from "@pm/api";
 import { getDb } from "@pm/db";
 import type { IssueState } from "@pm/shared";
@@ -54,7 +55,7 @@ export default async function IssuePage({ params }: Params) {
   const db = getDb();
   const issue = await loadIssue(ref);
 
-  const [comments, deps, blocking, children, activity, parent, runs] = await Promise.all([
+  const [comments, deps, blocking, children, activity, parent, runs, routedProfile] = await Promise.all([
     listComments(db, issue.ref),
     listDependencies(db, issue.ref),
     listBlocking(db, issue.ref),
@@ -62,6 +63,7 @@ export default async function IssuePage({ params }: Params) {
     listIssueActivity(db, issue.id),
     issue.parentId ? resolveIssue(db, issue.parentId) : Promise.resolve(null),
     listRuns(db, { issueRef: issue.ref, limit: 20 }),
+    resolveProfileForIssue(db, { labels: issue.labels, riskLevel: issue.riskLevel, appKey: issue.appKey }),
   ]);
 
   return (
@@ -224,6 +226,14 @@ export default async function IssuePage({ params }: Params) {
           <Field label="Priority">{PRIORITY_LABEL[issue.priority]}</Field>
           <Field label="Risk">
             <span className={RISK_STYLE[issue.riskLevel]}>{issue.riskLevel}</span>
+          </Field>
+          <Field label="Routed profile">
+            <span data-testid="issue-routed-profile">
+              <Link href="/settings" className="font-mono text-xs text-sky-300 hover:underline">
+                {routedProfile.name}
+              </Link>
+              <span className="text-neutral-500"> ({routedProfile.model})</span>
+            </span>
           </Field>
           <Field label="Assignee">{issue.assignee ? <Actor actor={issue.assignee} /> : "Unassigned"}</Field>
           <Field label="Labels">

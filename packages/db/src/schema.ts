@@ -1,4 +1,5 @@
 import {
+  ALERT_STATUSES,
   CHAT_MESSAGE_ROLES,
   CHAT_THREAD_STATUSES,
   DOC_KINDS,
@@ -374,3 +375,32 @@ export type Document = typeof documents.$inferSelect;
 export type DocumentRevision = typeof documentRevisions.$inferSelect;
 export type ChatThread = typeof chatThreads.$inferSelect;
 export type ChatMessage = typeof chatMessages.$inferSelect;
+
+export const alertStatus = pgEnum("alert_status", ALERT_STATUSES);
+
+/**
+ * Owner alerts (PM-55). One row per firing episode of a condition: `key` identifies the condition
+ * (e.g. "runner-offline:macbook"), and at most one row per key may be firing at a time, so a
+ * condition notifies once until it clears (then the row is resolved and a resolved notice sent).
+ */
+export const alerts = pgTable(
+  "alerts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    key: text("key").notNull(),
+    kind: text("kind").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    /** Path in the web app to open (e.g. "/issues/PM-12"). */
+    path: text("path"),
+    status: alertStatus("status").notNull().default("firing"),
+    firedAt: timestamp("fired_at", { withTimezone: true }).notNull().defaultNow(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    /** Set when the notifier accepted the firing notice; null = delivery failed (retried next check). */
+    notifiedAt: timestamp("notified_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("alerts_firing_key_uq").on(t.key).where(sql`${t.status} = 'firing'`),
+    index("alerts_fired_idx").on(t.firedAt),
+  ],
+);

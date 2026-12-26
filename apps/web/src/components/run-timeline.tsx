@@ -65,6 +65,11 @@ export function RunTimeline({
         >
           {run.status}
         </span>
+        {run.model ? (
+          <span className="font-mono text-xs text-neutral-400" data-testid="run-model">
+            {run.model}
+          </span>
+        ) : null}
         {isRunActive(run.status) ? (
           <span className="text-xs text-neutral-500" data-testid="run-connection">
             <span

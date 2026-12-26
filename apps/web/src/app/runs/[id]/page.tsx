@@ -46,6 +46,8 @@ export default async function RunPage({ params }: Params) {
     summary: run.summary,
     error: run.error,
     runnerName: run.runnerName,
+    profile: run.profile,
+    model: run.model,
     issueRef: run.issueRef,
     issueTitle: run.issueTitle,
     createdAt: run.createdAt.toISOString(),
