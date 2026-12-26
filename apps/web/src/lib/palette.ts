@@ -36,6 +36,7 @@ export function navCommands(apps: PaletteApp[]): PaletteResult[] {
     { id: "nav:alerts", kind: "nav", label: "Alerts", href: "/alerts" },
     { id: "nav:runners", kind: "nav", label: "Runners", href: "/runners" },
     { id: "nav:settings", kind: "nav", label: "Settings", href: "/settings" },
+    { id: "nav:tokens", kind: "nav", label: "API tokens", href: "/settings/tokens" },
   ];
   const perApp = apps.flatMap((a) => [
     {
