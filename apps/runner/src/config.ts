@@ -54,6 +54,13 @@ export interface RunnerConfig {
    * `agent:chat`, scopes=["read"] only). Without it, chat falls straight to the local model.
    */
   chatMcpToken: string;
+  /** How often the director/planner tick runs (PM-27). 0 disables it. */
+  directorIntervalMs: number;
+  /** Never create more than this many new issues in a single director run (PM-27). */
+  directorMaxNewIssuesPerRun: number;
+  /** Explicit MVP epic ref the daily digest is posted to; empty falls back to the open issue
+   * labeled "epic". */
+  directorEpicRef: string;
 }
 
 const CONFIG_DIR = join(homedir(), ".config", "project-manager");
@@ -74,7 +81,8 @@ function readSecretFile(path: string): string {
  *   PM_MAX_OPEN_PRS, PM_PREVIEW_SWEEP_INTERVAL_MS, PM_VERCEL_PROJECT, PM_VERCEL_TEAM,
  *   PM_SELF_UPDATE_INTERVAL_MS,
  *   PM_CHAT_ENABLED, PM_OLLAMA_URL, PM_CHAT_POLL_ACTIVE_MS, PM_CHAT_POLL_IDLE_MS,
- *   PM_CHAT_MCP_TOKEN or PM_CHAT_MCP_TOKEN_FILE (default ~/.config/project-manager/chat-mcp.token)
+ *   PM_CHAT_MCP_TOKEN or PM_CHAT_MCP_TOKEN_FILE (default ~/.config/project-manager/chat-mcp.token),
+ *   PM_DIRECTOR_INTERVAL_MS, PM_DIRECTOR_MAX_NEW_ISSUES, PM_DIRECTOR_EPIC_REF
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   const tokenFile = env.PM_RUNNER_TOKEN_FILE ?? join(CONFIG_DIR, "runner.token");
@@ -124,6 +132,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     chatPollActiveMs: Math.max(250, Number(env.PM_CHAT_POLL_ACTIVE_MS ?? 1500) || 1500),
     chatPollIdleMs: Math.max(1000, Number(env.PM_CHAT_POLL_IDLE_MS ?? 20_000) || 20_000),
     chatMcpToken,
+    directorIntervalMs: Math.max(0, Number(env.PM_DIRECTOR_INTERVAL_MS ?? 2 * 60 * 60_000) || 0),
+    directorMaxNewIssuesPerRun: Math.max(0, Number(env.PM_DIRECTOR_MAX_NEW_ISSUES ?? 3) || 0),
+    directorEpicRef: env.PM_DIRECTOR_EPIC_REF ?? "",
   };
   return cfg;
 }

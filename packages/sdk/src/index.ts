@@ -158,6 +158,13 @@ export interface Run {
   updatedAt: string;
 }
 
+/** A run joined with its issue/runner for display (GET /runs). */
+export interface RunWithIssue extends Run {
+  runnerName: string | null;
+  issueRef: string;
+  issueTitle: string;
+}
+
 export interface RunEventInput {
   type: "log" | "message" | "tool" | "status" | "error" | "validation";
   message: string;
@@ -315,6 +322,15 @@ export class PmClient {
   }
 
   // runners & runs
+  /** Recent runs, newest first, optionally scoped to an issue or a set of statuses. */
+  async listRuns(q: { issueRef?: string; status?: RunStatus[]; limit?: number } = {}) {
+    const params = new URLSearchParams();
+    if (q.issueRef) params.set("issue", q.issueRef);
+    if (q.status?.length) params.set("status", q.status.join(","));
+    if (q.limit) params.set("limit", String(q.limit));
+    const qs = params.size ? `?${params}` : "";
+    return (await this.req<{ runs: RunWithIssue[] }>("GET", `/runs${qs}`)).runs;
+  }
   runnerHeartbeat(input: {
     name: string;
     hostname?: string;

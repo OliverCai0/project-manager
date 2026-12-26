@@ -17,6 +17,9 @@ export type RunnerApi = Pick<
   | "listIssues"
   | "claimChatThread"
   | "postChatMessage"
+  | "createIssue"
+  | "addDependency"
+  | "listRuns"
 >;
 
 export interface Logger {

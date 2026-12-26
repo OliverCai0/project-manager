@@ -82,6 +82,9 @@ describe("review flow against the real API (in-process)", () => {
       chatPollActiveMs: 1500,
       chatPollIdleMs: 20_000,
       chatMcpToken: "",
+      directorIntervalMs: 0,
+      directorMaxNewIssuesPerRun: 3,
+      directorEpicRef: "",
     };
 
     const merged: string[] = [];
