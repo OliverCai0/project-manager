@@ -239,9 +239,11 @@ export type RunnerCommand = z.infer<typeof RunnerCommand>;
 export const IssueRunnerCommandInput = z.object({ command: RunnerCommand });
 export type IssueRunnerCommandInput = z.infer<typeof IssueRunnerCommandInput>;
 
-/** Structured runner lifecycle event (PM-57): type + message only, no raw stdout or data payload. */
+/** Structured runner lifecycle event (PM-57): type + message only, no raw stdout or data payload.
+ *  "preview" (PM-68) reports a preview deployment stuck in ERROR with the Neon branch-limit
+ *  symptom, so the owner alert (PM-55) can be driven from it. */
 export const RunnerEventInput = z.object({
-  type: z.enum(["gate", "command", "update"]),
+  type: z.enum(["gate", "command", "update", "preview"]),
   message: z.string().max(2000),
 });
 export type RunnerEventInput = z.infer<typeof RunnerEventInput>;

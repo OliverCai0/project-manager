@@ -88,6 +88,12 @@ export interface KeeperDeps {
   /** Pushes the resolved merge commit. Default: plain `git push <remote> <branch>` — never forced. */
   push?: (opts: { dir: string; branch: string; remote: string; signal?: AbortSignal }) => Promise<void>;
   signal?: AbortSignal;
+  /**
+   * Called right after a squash-merge (PM-68): the merged PR's preview is now deletable
+   * regardless of age, so the preview sweep is run immediately instead of waiting out its
+   * interval. Never thrown from — a failure here must not undo the merge.
+   */
+  onMerged?: () => Promise<void>;
 }
 
 /** `agent/<ref-lower>-<run-id-prefix>` → `<REF>` (see workspace/pipeline.ts's branchName). */
@@ -411,6 +417,14 @@ async function maybeMerge(pr: KeeperPr, issueRef: string, deps: KeeperDeps): Pro
       error: err instanceof Error ? err.message : String(err),
     });
     return;
+  }
+  if (deps.onMerged) {
+    await deps.onMerged().catch((err: unknown) => {
+      deps.log.warn("pr-keeper: post-merge preview sweep failed", {
+        pr: pr.number,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
   }
   await deps.api.updateIssue(issueRef, { state: "done" }).catch((err: unknown) => {
     deps.log.warn("pr-keeper: merged but failed to move the issue to done", {

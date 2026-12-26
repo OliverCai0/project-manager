@@ -579,6 +579,33 @@ describe("review gate (PM-26)", () => {
     expect(result.usage).toMatchObject({ sonnet: { inputTokens: 7, outputTokens: 3 } });
   });
 
+  it("runs onMerged right after the squash-merge, so the preview sweep isn't limited to its interval (PM-68)", async () => {
+    const c = ctx([], "onmerge1-000000000");
+    let onMergedCalls = 0;
+    const { d, merged } = reviewDeps(async () => approve, {
+      onMerged: async () => {
+        onMergedCalls++;
+      },
+    });
+    const result = await runPipeline(c, d);
+    expect(result.status).toBe("succeeded");
+    expect(merged).toEqual(["https://github.com/o/r/pull/42"]);
+    expect(onMergedCalls).toBe(1);
+  });
+
+  it("a failing onMerged doesn't block the run from completing (PM-68)", async () => {
+    const c = ctx([], "onmerge2-fail-00000");
+    const { d, merged } = reviewDeps(async () => approve, {
+      onMerged: async () => {
+        throw new Error("vercel is down");
+      },
+    });
+    const result = await runPipeline(c, d);
+    expect(result.status).toBe("succeeded");
+    expect(merged).toEqual(["https://github.com/o/r/pull/42"]);
+    expect(result.nextIssueState).toBe("done");
+  });
+
   it("never auto-merges medium/high-risk issues, even when approved (stays in review + comment)", async () => {
     for (const riskLevel of ["medium", "high"]) {
       // distinct run id per iteration → distinct branch (the bare remote keeps earlier pushes)

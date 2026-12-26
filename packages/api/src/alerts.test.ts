@@ -1,5 +1,5 @@
 /** PM-55: owner alerts — conditions, once-per-episode delivery, resolution, retries and scopes. */
-import { alerts, apiTokens, type Db, generateToken, runEvents, runners, runs } from "@pm/db";
+import { alerts, apiTokens, type Db, generateToken, runEvents, runnerEvents, runners, runs } from "@pm/db";
 import { createTestDb } from "@pm/db/testing";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -228,6 +228,54 @@ describe("production smoke (PM-64)", () => {
 
   it("ignores failures older than a week", async () => {
     await smokeEvent("production smoke FAILED; opening revert PR", minutes(-8 * 24 * 60));
+    expect((await check()).fired).toEqual([]);
+  });
+});
+
+describe("preview provisioning failed (PM-68)", () => {
+  // The heartbeat endpoint always stamps runnerEvents with the real current time, so (like
+  // smokeEvent above) we insert directly to control `createdAt` independently of `check()`'s
+  // simulated `now` — otherwise an artificially-advanced `now` would also make "mac" look offline.
+  const previewEvent = async (message: string, at: Date) => {
+    expect((await call("POST", "/runners/heartbeat", { name: "mac" }, "runner")).status).toBe(200);
+    const [runner] = await db.select().from(runners).where(eq(runners.name, "mac"));
+    await db
+      .insert(runnerEvents)
+      .values({ runnerId: runner?.id as string, type: "preview", message, createdAt: at });
+  };
+
+  it("fires once on a provisioning failure and resolves once it's no longer recent", async () => {
+    await previewEvent(
+      "Preview deployment errored: Resource provisioning failed (branch agent/pm-40-x) — likely the Neon free-tier branch limit",
+      minutes(-5),
+    );
+
+    const r1 = await check();
+    expect(r1.fired).toEqual(["preview-provisioning-failed"]);
+    expect(sent[0]).toMatchObject({
+      title: "Preview deployment hit the Neon branch limit",
+      url: "https://pm.example/runners",
+      resolved: false,
+    });
+
+    // Still firing: a second occurrence doesn't notify again.
+    await previewEvent("Resource provisioning failed again", minutes(-1));
+    expect((await check()).fired).toEqual([]);
+    expect(sent).toHaveLength(1);
+
+    // Old enough to no longer count as an ongoing incident → resolved. Age the existing rows
+    // rather than advancing `check()`'s `now`, so "mac"'s heartbeat doesn't also go stale.
+    await db
+      .update(runnerEvents)
+      .set({ createdAt: minutes(-25 * 60) })
+      .where(eq(runnerEvents.type, "preview"));
+    const r2 = await check();
+    expect(r2.resolved).toEqual(["preview-provisioning-failed"]);
+    expect(sent[1]).toMatchObject({ title: "Resolved: Preview deployment hit the Neon branch limit" });
+  });
+
+  it("ignores provisioning failures older than a day", async () => {
+    await previewEvent("Resource provisioning failed", minutes(-25 * 60));
     expect((await check()).fired).toEqual([]);
   });
 });

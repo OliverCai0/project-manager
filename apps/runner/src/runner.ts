@@ -2,7 +2,7 @@
  * The runner main loop: heartbeat → (if not paused and has capacity) claim → supervise.
  * All API calls are wrapped with exponential backoff so outages never crash the daemon.
  */
-import type { RunnerCommand, RunnerStats as RunnerResourceStats } from "@pm/sdk";
+import type { RunnerCommand, RunnerHeartbeatEventInput, RunnerStats as RunnerResourceStats } from "@pm/sdk";
 import { backoffDelay, sleep } from "./backoff";
 import type { RunnerConfig } from "./config";
 import { isInfraError } from "./outcome";
@@ -38,6 +38,12 @@ export interface RunnerOptions {
    * "Update now" control) bypasses the normal throttle interval.
    */
   selfUpdate?: (force?: boolean) => Promise<boolean>;
+  /**
+   * Drains and returns events queued by loops outside the main claim loop (PM-68: the preview
+   * sweep's provisioning-failure reports), to be sent with the next heartbeat alongside the
+   * gate-problem events already tracked here.
+   */
+  extraEvents?: () => RunnerHeartbeatEventInput[];
 }
 
 export interface RunnerStats {
@@ -79,7 +85,7 @@ export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
   /** "Update now" (PM-57): bypasses the normal self-update throttle on the next idle check. */
   let updateNowRequested = false;
   /** Gate-problem changes queued to report as structured events (PM-57); sent with the next heartbeat. */
-  let pendingEvents: { type: "gate"; message: string }[] = [];
+  let pendingEvents: RunnerHeartbeatEventInput[] = [];
 
   log.info("runner starting", {
     name: config.name,
@@ -120,6 +126,7 @@ export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
 
     try {
       const resourceStats = await (opts.collectStats ?? collectResourceStats)();
+      const events = [...pendingEvents, ...(opts.extraEvents ? opts.extraEvents() : [])];
       const hb = await api.runnerHeartbeat({
         name: config.name,
         hostname: config.hostname,
@@ -128,7 +135,7 @@ export async function runRunner(opts: RunnerOptions): Promise<RunnerStats> {
         stats: { ...resourceStats, activeRuns: inFlight.size },
         lastPreflightProblem,
         ack: pendingAck ?? undefined,
-        events: pendingEvents.length ? pendingEvents : undefined,
+        events: events.length ? events : undefined,
       });
       pendingAck = null;
       pendingEvents = [];

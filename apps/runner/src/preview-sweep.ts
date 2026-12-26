@@ -1,18 +1,29 @@
 /**
- * Preview-deployment hygiene (PM-45).
+ * Preview-deployment hygiene (PM-45, PM-68).
  *
  * Incident 2026-12-18: Vercel keeps preview deployments forever on the Hobby plan, and the
- * Vercel-managed Neon integration only frees a preview's Neon branch when its deployment is
- * deleted. Previews of merged/closed PRs therefore exhausted the Neon branch cap and every new
- * preview failed to provision — which also meant the required "Preview critical tests" status
- * never ran and sat pending forever.
+ * Vercel-managed Neon integration only frees a preview's Neon branch when *every* deployment for
+ * that git branch is deleted. Previews of merged/closed PRs therefore exhausted the Neon branch
+ * cap and every new preview failed to provision — which also meant the required "Preview critical
+ * tests" status never ran and sat pending forever.
+ *
+ * Incident 2026-12-26: the min-age guard below (there to not race a just-closed/reopened PR) was
+ * applied to every orphaned branch, including ones whose PR had been merged/closed hours ago. A
+ * busy night of ~15 merges left many stale previews alive at once, hit the free plan's 10-branch
+ * cap again, and every preview failed with "Resource provisioning failed". Fix: skip the min-age
+ * guard once we positively know the branch is done for (its PR is merged/closed, or the branch
+ * itself is gone) — it's kept only for branches that have never had a PR, where a push really
+ * might be about to open one.
  *
  * This module provides:
- *  - sweepPreviews(): delete preview deployments whose git branch has no open PR (and are old
- *    enough to not race a just-closed PR). Production deployments are never touched.
+ *  - sweepPreviews(): delete preview deployments whose git branch has no open PR. Previews whose
+ *    branch is merged/closed/deleted are deleted immediately; previews whose branch has no PR yet
+ *    are only deleted once old enough. Production deployments are never touched.
  *  - the same sweep posts a failing "Preview critical tests" commit status when the latest
  *    preview deployment for an open PR's head commit errored, so the PR shows a red check
  *    instead of an eternally pending one.
+ *  - and reports every "Resource provisioning failed" preview (the branch-limit symptom) so the
+ *    runner can surface it as an owner alert (PM-55) via its next heartbeat.
  *  - openAgentPrGate(): a claim gate so the runner stops taking new work while too many agent
  *    PRs are already open (a review backlog silently consumes preview/Neon capacity).
  *
@@ -25,6 +36,8 @@ import type { Logger } from "./types";
 export const PREVIEW_STATUS_CONTEXT = "Preview critical tests";
 /** Don't delete previews younger than this, so a just-closed/reopened PR isn't raced. */
 export const DEFAULT_MIN_AGE_MS = 60 * 60 * 1000;
+/** Substring Vercel uses for the free-tier Neon branch cap exhaustion (PM-68). */
+export const PROVISIONING_FAILED_MARKER = "Resource provisioning failed";
 
 export interface PreviewDeployment {
   /** Vercel deployment id (uid). */
@@ -65,8 +78,21 @@ export interface OpenPr {
   author?: string;
 }
 
+export interface ClosedPr {
+  branch: string;
+  /** GitHub's non-open PR states. */
+  state: "MERGED" | "CLOSED";
+  /** Same provenance caveat as OpenPr (PM-65). */
+  sameRepo?: boolean;
+}
+
 export interface GitHubClient {
   listOpenPrs(): Promise<OpenPr[]>;
+  /** Recently merged/closed PRs (PM-68): their previews skip the min-age guard. */
+  listClosedPrs(): Promise<ClosedPr[]>;
+  /** True when `branch` still exists in the remote (PM-68: a deleted branch is just as done-for
+   *  as a merged/closed PR, even if we never saw the PR itself). */
+  branchExists(branch: string): Promise<boolean>;
   /** Current state of the given commit-status context on the sha, or null if never set. */
   getStatus(sha: string, context: string): Promise<string | null>;
   setCommitStatus(opts: {
@@ -82,6 +108,8 @@ export interface SweepResult {
   deleted: PreviewDeployment[];
   /** Failing "Preview critical tests" statuses posted this sweep. */
   statuses: { prNumber: number; sha: string; description: string }[];
+  /** Previews seen in ERROR with the Neon-branch-limit symptom this sweep (PM-68/PM-55). */
+  provisioningFailures: { branch: string | null; message: string }[];
 }
 
 export async function sweepPreviews(opts: {
@@ -95,21 +123,49 @@ export async function sweepPreviews(opts: {
   const { vercel, github, log } = opts;
   const now = opts.now ?? Date.now();
   const minAgeMs = opts.minAgeMs ?? DEFAULT_MIN_AGE_MS;
-  const result: SweepResult = { deleted: [], statuses: [] };
+  const result: SweepResult = { deleted: [], statuses: [], provisioningFailures: [] };
 
   // Fork PRs (or unknown provenance) are ignored entirely — fail closed (PM-65).
   const prs = (await github.listOpenPrs()).filter((p) => p.sameRepo === true);
   const openBranches = new Set(prs.map((p) => p.branch));
+  const closedBranches = new Set(
+    (await github.listClosedPrs()).filter((p) => p.sameRepo !== false).map((p) => p.branch),
+  );
   const deployments = await vercel.listDeployments();
   // Only ever act on deployments Vercel itself marks as previews; production and anything with
   // an unknown target is left alone.
   const previews = deployments.filter((d) => d.target === "preview");
 
-  // 1. Delete previews whose branch has no open PR (frees the preview's Neon branch).
+  // Memoized per branch: a broken branchExists() check fails safe by assuming the branch still
+  // exists, which just falls back to the ordinary min-age guard instead of an early delete.
+  const branchExistsCache = new Map<string, Promise<boolean>>();
+  const branchExists = (branch: string): Promise<boolean> => {
+    let p = branchExistsCache.get(branch);
+    if (!p) {
+      p = github.branchExists(branch).catch(() => true);
+      branchExistsCache.set(branch, p);
+    }
+    return p;
+  };
+
+  // 1. Delete previews whose branch has no open PR (frees the preview's Neon branch). A branch
+  // we positively know is done for (merged/closed PR, or the branch itself is gone) is deleted
+  // regardless of age; a branch that's simply never had a PR yet keeps the min-age guard, since a
+  // push may be about to open one (PM-68).
   for (const d of previews) {
-    const orphaned = !d.branch || !openBranches.has(d.branch);
-    const oldEnough = now - d.createdAt > minAgeMs;
-    if (!orphaned || !oldEnough) continue;
+    const branch = d.branch;
+    if (branch && openBranches.has(branch)) continue; // has an open PR; never delete
+    let deleteNow: boolean;
+    if (!branch) {
+      deleteNow = now - d.createdAt > minAgeMs;
+    } else if (closedBranches.has(branch)) {
+      deleteNow = true;
+    } else if (!(await branchExists(branch))) {
+      deleteNow = true;
+    } else {
+      deleteNow = now - d.createdAt > minAgeMs;
+    }
+    if (!deleteNow) continue;
     try {
       await vercel.deleteDeployment(d);
       result.deleted.push(d);
@@ -126,6 +182,17 @@ export async function sweepPreviews(opts: {
         error: err instanceof Error ? err.message : String(err),
       });
     }
+  }
+
+  // 1b. Report every provisioning failure (the free-tier Neon branch cap symptom) regardless of
+  // whether its preview was just deleted, so the owner finds out even if deletion alone doesn't
+  // immediately clear the backlog (PM-55/PM-68).
+  for (const d of previews) {
+    if (d.state !== "ERROR" || !d.errorMessage?.includes(PROVISIONING_FAILED_MARKER)) continue;
+    result.provisioningFailures.push({
+      branch: d.branch,
+      message: `Preview deployment errored: ${d.errorMessage} (branch ${d.branch ?? "unknown"}) — likely the Neon free-tier branch limit`,
+    });
   }
 
   // 2. Surface provisioning failures: when the latest preview for an open PR's head commit
@@ -189,6 +256,24 @@ export async function runPreviewSweepLoop(opts: {
       lastError = msg;
     }
     await sleep(opts.intervalMs, opts.signal);
+  }
+}
+
+/**
+ * Runs the sweep once, outside the periodic loop, and never throws (PM-68): called right after a
+ * merge (by the runner's own pipeline or the PR keeper) so a merged PR's preview — now deletable
+ * regardless of age — is freed immediately instead of waiting out the rest of the interval.
+ */
+export async function triggerPreviewSweep(opts: {
+  sweep: () => Promise<SweepResult>;
+  log: Logger;
+}): Promise<void> {
+  try {
+    await opts.sweep();
+  } catch (err) {
+    opts.log.warn("post-merge preview sweep failed", {
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 }
 
