@@ -4,8 +4,9 @@
  * rejected" case. This exercises the actual race: two separate connections hitting
  * create-issue for the same draft at once.
  */
-import { apiTokens, createDb, type Db, generateToken } from "@pm/db";
+import { apiTokens, apps, createDb, type Db, generateToken } from "@pm/db";
 import { MIGRATIONS_FOLDER } from "@pm/db/testing";
+import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
@@ -18,6 +19,7 @@ describe.skipIf(!url)("confirming a chat draft on real Postgres", () => {
   const pools: pg.Pool[] = [];
   let token = "";
   let runnerToken = "";
+  let appKey = "";
 
   beforeAll(async () => {
     const pool = new pg.Pool({ connectionString: url, max: 2 });
@@ -46,6 +48,12 @@ describe.skipIf(!url)("confirming a chat draft on real Postgres", () => {
   });
 
   afterAll(async () => {
+    // This DB is shared with the critical E2E suite in CI, which picks the first app by key; don't
+    // leave our app behind (cascade removes its issues/threads).
+    if (appKey)
+      await createDb(url as string)
+        .delete(apps)
+        .where(eq(apps.key, appKey));
     await Promise.all(pools.map((p) => p.end()));
   });
 
@@ -64,7 +72,7 @@ describe.skipIf(!url)("confirming a chat draft on real Postgres", () => {
         body: body === undefined ? undefined : JSON.stringify(body),
       });
 
-    const appKey = `CRACE${Math.floor(Math.random() * 1e5)}`;
+    appKey = `RCHAT${Math.floor(Math.random() * 1e5)}`;
     expect((await req(0, "POST", "/apps", { key: appKey, name: "chat race" })).status).toBe(201);
     const thread = (await (await req(0, "POST", `/apps/${appKey}/chat/threads`, {})).json()) as {
       id: string;
