@@ -1,4 +1,4 @@
-import type { IssueState, RiskLevel, RunStatus } from "@pm/shared";
+import type { IssueState, ModelUsage, RiskLevel, RunStatus, RunUsage } from "@pm/shared";
 
 export const STATE_STYLE: Record<IssueState, string> = {
   backlog: "bg-neutral-800 text-neutral-400",
@@ -41,4 +41,24 @@ export function formatTime(d: Date | string): string {
 export function parseActor(actor: string): { kind: string; name: string } {
   const i = actor.indexOf(":");
   return i === -1 ? { kind: "unknown", name: actor } : { kind: actor.slice(0, i), name: actor.slice(i + 1) };
+}
+
+/** Total input + output tokens for one model's usage. */
+export function totalTokens(u: ModelUsage): number {
+  return (u.inputTokens ?? 0) + (u.outputTokens ?? 0) + (u.cacheReadTokens ?? 0) + (u.cacheWriteTokens ?? 0);
+}
+
+/** 12_345 → "12.3k"; small counts are shown exactly. */
+export function formatTokenCount(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+}
+
+/** Notional cost (PM-66: runs use the Claude subscription, so this is never a charge). */
+export function formatNotionalCostUsd(n: number): string {
+  return `$${n.toFixed(n < 1 ? 4 : 2)}`;
+}
+
+/** Sum of a model's total cost across every model in a run's usage. */
+export function totalNotionalCostUsd(usage: RunUsage): number {
+  return Object.values(usage).reduce((sum, u) => sum + (u.costUsd ?? 0), 0);
 }

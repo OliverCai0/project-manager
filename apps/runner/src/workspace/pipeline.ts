@@ -19,6 +19,7 @@ import type { Dirent } from "node:fs";
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 import type { RunUsage } from "@pm/sdk";
+import { mergeRunUsage } from "@pm/shared";
 import { sleep } from "../backoff";
 import { isInfraError } from "../outcome";
 import { RESOURCE_LIMIT_ENV } from "../resources";
@@ -381,23 +382,8 @@ async function preserveAndFail(
   }
 }
 
-function addNum(a?: number, b?: number): number | undefined {
-  return a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
-}
-
-/** Combine worker + reviewer usage into the run's total. */
-export function mergeUsage(a?: RunUsage, b?: RunUsage): RunUsage | undefined {
-  if (!a || !b) return a ?? b;
-  return {
-    inputTokens: addNum(a.inputTokens, b.inputTokens),
-    outputTokens: addNum(a.outputTokens, b.outputTokens),
-    cacheReadTokens: addNum(a.cacheReadTokens, b.cacheReadTokens),
-    cacheWriteTokens: addNum(a.cacheWriteTokens, b.cacheWriteTokens),
-    costUsd: addNum(a.costUsd, b.costUsd),
-    durationMs: addNum(a.durationMs, b.durationMs),
-    model: a.model ?? b.model,
-  };
-}
+/** Combine worker + reviewer usage into the run's total, summed per model (PM-66). */
+export const mergeUsage = mergeRunUsage;
 
 const VERDICT_ICON = { pass: "✅", fail: "❌", unclear: "❓" } as const;
 

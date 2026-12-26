@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Issue } from "@pm/sdk";
+import type { Issue, RunUsage, RunWithIssue } from "@pm/sdk";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   getReviewVerdict,
@@ -66,12 +66,17 @@ function fakeGithub(prs: KeeperPr[]): KeeperGitHubClient & {
   };
 }
 
-function fakeApi(issue: Partial<Issue> = {}): RunnerApi & {
+function fakeApi(
+  issue: Partial<Issue> = {},
+  runs: RunWithIssue[] = [],
+): RunnerApi & {
   updateCalls: { ref: string; input: Record<string, unknown> }[];
   commentCalls: { ref: string; body: string }[];
+  addUsageCalls: { runId: string; usage: RunUsage }[];
 } {
   const updateCalls: { ref: string; input: Record<string, unknown> }[] = [];
   const commentCalls: { ref: string; body: string }[] = [];
+  const addUsageCalls: { runId: string; usage: RunUsage }[] = [];
   let current: Issue = {
     id: "i1",
     ref: "PM-1",
@@ -97,6 +102,7 @@ function fakeApi(issue: Partial<Issue> = {}): RunnerApi & {
   return {
     updateCalls,
     commentCalls,
+    addUsageCalls,
     getIssue: async () => current,
     updateIssue: async (ref: string, input: Partial<Issue>) => {
       updateCalls.push({ ref, input: input as Record<string, unknown> });
@@ -107,9 +113,15 @@ function fakeApi(issue: Partial<Issue> = {}): RunnerApi & {
       commentCalls.push({ ref, body: input.body });
       return { id: "c1", issueId: current.id, author: "runner:t", body: input.body, createdAt: "now" };
     },
+    listRuns: async () => runs,
+    addRunUsage: async (runId: string, usage: RunUsage) => {
+      addUsageCalls.push({ runId, usage });
+      return {} as never;
+    },
   } as unknown as RunnerApi & {
     updateCalls: { ref: string; input: Record<string, unknown> }[];
     commentCalls: { ref: string; body: string }[];
+    addUsageCalls: { runId: string; usage: RunUsage }[];
   };
 }
 
@@ -326,6 +338,37 @@ describe("keepPrsOnce: conflict resolution", () => {
     expect(content).toBe("base\nresolved line\n");
     const parents = (await run("git", ["log", "-1", "--format=%P"], verify)).trim().split(/\s+/);
     expect(parents).toHaveLength(2);
+  });
+
+  it("records conflict-resolution usage onto the run that opened the PR (PM-66)", async () => {
+    const github = fakeGithub([conflictingPr()]);
+    const openingRun = {
+      id: "run-1",
+      branch,
+      issueRef: "PM-1",
+      issueTitle: "Thing",
+    } as unknown as RunWithIssue;
+    const api = fakeApi({ ref: "PM-1", labels: [] }, [openingRun]);
+    const workRoot = join(root, "work");
+
+    await keepPrsOnce({
+      github,
+      api,
+      log: quiet,
+      repo,
+      workRoot,
+      attempts: new Map(),
+      validate: [ok],
+      resolveConflicts: async ({ dir }) => {
+        await writeFile(join(dir, "shared.txt"), "base\nresolved line\n");
+        return { ok: true, usage: { "claude-test": { inputTokens: 11, outputTokens: 4 } } };
+      },
+      push: async () => {},
+    });
+
+    expect(api.addUsageCalls).toEqual([
+      { runId: "run-1", usage: { "claude-test": { inputTokens: 11, outputTokens: 4 } } },
+    ]);
   });
 
   it("gives up after 2 attempts, comments the conflicting files, labels the issue needs-owner, and stops retrying", async () => {

@@ -8,6 +8,7 @@
  */
 import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { RunUsage } from "@pm/sdk";
 import { ProposedActionSchema } from "@pm/shared";
 import { z } from "zod";
 import { CLAUDE_BIN, claudeEnv } from "../executors/claude-cli";
@@ -63,7 +64,10 @@ export const ChatMcpReplySchema = z.object({
   /** Structured changes for the owner to confirm (PM-56) — empty when just answering. */
   actions: z.array(ProposedActionSchema).max(5).default([]),
 });
-export type ChatMcpReply = z.infer<typeof ChatMcpReplySchema>;
+export type ChatMcpReply = z.infer<typeof ChatMcpReplySchema> & {
+  /** PM-66: logged, not persisted — chat isn't tied to a `runs` row. */
+  usage?: RunUsage;
+};
 
 export function buildChatMcpSystemPrompt(ctx: ChatContext): string {
   return [
@@ -167,7 +171,7 @@ export async function chatReplyViaClaudeMcp(
       );
     }
     const json = JSON.parse(extractJson(result.text));
-    return ChatMcpReplySchema.parse(json);
+    return { ...ChatMcpReplySchema.parse(json), usage: result.usage };
   } finally {
     await rm(mcpPath, { force: true }).catch(() => {});
   }
