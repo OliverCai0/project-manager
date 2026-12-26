@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { countOpenAgentPrs } from "./preview-clients";
 import {
   type GitHubClient,
   type OpenPr,
@@ -53,7 +54,8 @@ function fakeGithub(
   const statuses: SetStatus[] = [];
   return {
     statuses,
-    listOpenPrs: async () => prs,
+    // Fixtures are same-repo PRs unless a test says otherwise (PM-65).
+    listOpenPrs: async () => prs.map((p) => ({ sameRepo: true, ...p })),
     getStatus: async (sha, context) =>
       context === PREVIEW_STATUS_CONTEXT ? (existingStatuses[sha] ?? null) : null,
     setCommitStatus: async (opts) => {
@@ -232,5 +234,50 @@ describe("openAgentPrGate", () => {
       log: quiet,
     });
     expect(await broken()).toBeNull();
+  });
+});
+
+describe("fork PRs are untrusted (PM-65)", () => {
+  it("a fork PR with a matching branch name doesn't keep a stale preview alive or get a status", async () => {
+    const fork: OpenPr = { number: 99, branch: "agent/pm-40-merged", headSha: "sha-fork", sameRepo: false };
+    const stale = deployment({ id: "dpl_stale", branch: "agent/pm-40-merged" });
+    const errored = deployment({
+      id: "dpl_err",
+      branch: "agent/pm-40-merged",
+      state: "ERROR",
+      sha: "sha-fork",
+    });
+    const vercel = fakeVercel([stale, errored]);
+    const github = fakeGithub([fork]);
+    const r = await sweepPreviews({ vercel, github, log: quiet, now: NOW });
+    expect(r.deleted.map((d) => d.id)).toContain("dpl_stale");
+    expect(github.statuses).toEqual([]);
+  });
+
+  it("unknown provenance is treated as a fork (fails closed)", async () => {
+    const unknown = { number: 98, branch: "agent/pm-40-merged", headSha: "sha-u", sameRepo: undefined };
+    const stale = deployment({ id: "dpl_stale", branch: "agent/pm-40-merged" });
+    const github: GitHubClient = { ...fakeGithub([]), listOpenPrs: async () => [unknown] };
+    const r = await sweepPreviews({ vercel: fakeVercel([stale]), github, log: quiet, now: NOW });
+    expect(r.deleted.map((d) => d.id)).toEqual(["dpl_stale"]);
+  });
+});
+
+describe("countOpenAgentPrs (PM-65)", () => {
+  const gh = (prs: OpenPr[]): GitHubClient => ({ ...fakeGithub([]), listOpenPrs: async () => prs });
+  const me = async () => "owner";
+
+  it("counts only same-repo agent/* PRs opened by the runner's own login", async () => {
+    const count = countOpenAgentPrs(
+      gh([
+        { number: 1, branch: "agent/pm-1-aaaa", headSha: "a", sameRepo: true, author: "owner" },
+        { number: 2, branch: "agent/pm-2-bbbb", headSha: "b", sameRepo: false, author: "stranger" },
+        { number: 3, branch: "agent/pm-3-cccc", headSha: "c", sameRepo: true, author: "someone-else" },
+        { number: 4, branch: "feat/x", headSha: "d", sameRepo: true, author: "owner" },
+        { number: 5, branch: "agent/pm-5-eeee", headSha: "e", author: "owner" },
+      ]),
+      me,
+    );
+    expect(await count()).toBe(1);
   });
 });

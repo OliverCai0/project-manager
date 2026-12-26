@@ -146,11 +146,32 @@ export function ghCliGitHubClient(dir: string): GitHubClient {
     async listOpenPrs(): Promise<OpenPr[]> {
       const out = await run(
         "gh",
-        ["pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,headRefOid"],
+        [
+          "pr",
+          "list",
+          "--state",
+          "open",
+          "--limit",
+          "200",
+          "--json",
+          "number,headRefName,headRefOid,isCrossRepository,author",
+        ],
         dir,
       );
-      const rows = JSON.parse(out || "[]") as { number: number; headRefName: string; headRefOid: string }[];
-      return rows.map((r) => ({ number: r.number, branch: r.headRefName, headSha: r.headRefOid }));
+      const rows = JSON.parse(out || "[]") as {
+        number: number;
+        headRefName: string;
+        headRefOid: string;
+        isCrossRepository?: boolean;
+        author?: { login?: string } | null;
+      }[];
+      return rows.map((r) => ({
+        number: r.number,
+        branch: r.headRefName,
+        headSha: r.headRefOid,
+        sameRepo: r.isCrossRepository === false,
+        author: r.author?.login,
+      }));
     },
     async getStatus(sha, context): Promise<string | null> {
       // Combined status: the newest status per context.
@@ -175,7 +196,31 @@ export function ghCliGitHubClient(dir: string): GitHubClient {
   };
 }
 
-/** Open PRs created by the runner pipeline (its branches are always `agent/…`). */
-export function countOpenAgentPrs(github: GitHubClient): () => Promise<number> {
-  return async () => (await github.listOpenPrs()).filter((pr) => pr.branch.startsWith("agent/")).length;
+/**
+ * Open PRs created by the runner pipeline: `agent/…` branches in this repo, opened by the
+ * runner's own gh login. Fork PRs and other authors never count, so strangers can't stall the
+ * runner by opening PRs with agent-looking branch names (PM-65). Fails closed on unknown fields.
+ */
+export function countOpenAgentPrs(
+  github: GitHubClient,
+  viewerLogin: () => Promise<string>,
+): () => Promise<number> {
+  return async () => {
+    const me = await viewerLogin();
+    return (await github.listOpenPrs()).filter(
+      (pr) => pr.branch.startsWith("agent/") && pr.sameRepo === true && pr.author === me,
+    ).length;
+  };
+}
+
+/** The `gh` login (cached after the first successful lookup). */
+export function ghViewerLogin(dir: string): () => Promise<string> {
+  let cached: string | null = null;
+  return async () => {
+    if (cached) return cached;
+    const login = (await run("gh", ["api", "user", "--jq", ".login"], dir)).trim();
+    if (!login) throw new Error("could not determine the gh login");
+    cached = login;
+    return login;
+  };
 }
