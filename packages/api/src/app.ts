@@ -54,6 +54,7 @@ import {
   rejectChatAction,
   setChatThreadActive,
 } from "./services/chat";
+import { computeDigest, maybeSendDigest } from "./services/digest";
 import {
   createDocument,
   getDocument,
@@ -444,8 +445,13 @@ export function createApi(opts: CreateApiOptions) {
   app.post("/alerts/check", alertsScope, async (c) => {
     const notify = (opts.getNotifier ?? notifierFromEnv)();
     const baseUrl = process.env.PM_PUBLIC_URL ?? new URL(c.req.url).origin;
-    return c.json(await checkAlerts(opts.getDb(), { notify, baseUrl }));
+    const result = await checkAlerts(opts.getDb(), { notify, baseUrl });
+    // Daily digest (PM-63) rides on the same schedule; at most once per local day.
+    const digest = await maybeSendDigest(opts.getDb(), { notify, baseUrl });
+    return c.json({ ...result, digest });
   });
+
+  app.get("/digest", read, async (c) => c.json(await computeDigest(opts.getDb())));
 
   app.get("/alerts", read, async (c) => {
     const limit = Number(c.req.query("limit") ?? 100);

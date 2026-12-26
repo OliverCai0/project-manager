@@ -32,6 +32,8 @@ const minutes = (n: number) => new Date(Date.now() + n * 60_000);
 const check = (now = new Date()) => checkAlerts(db, { notify, baseUrl: "https://pm.example", now });
 
 beforeEach(async () => {
+  // The daily digest (PM-63) rides on /alerts/check; keep it out of these tests (hour 24 never comes).
+  process.env.PM_DIGEST_HOUR = "24";
   ({ db, close } = await createTestDb());
   api = createApi({ getDb: () => db, getNotifier: () => notify });
   sent = [];
