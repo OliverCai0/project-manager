@@ -1,4 +1,4 @@
-import { listApps } from "@pm/api";
+import { computeInbox, listApps } from "@pm/api";
 import { getDb } from "@pm/db";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -22,7 +22,7 @@ export default async function Home({
   const sp = await searchParams;
   const filters = parseIssueFilters(sp, { defaultLimit: 100 });
   const db = getDb();
-  const apps = await listApps(db);
+  const [apps, inbox] = await Promise.all([listApps(db), computeInbox(db)]);
   const issuesByApp = await Promise.all(apps.map((a) => listIssuesSafe(db, a.key, filters)));
 
   return (
@@ -33,6 +33,18 @@ export default async function Home({
           <PaletteButton />
           <Link href="/metrics" className="text-sm text-neutral-400 hover:text-neutral-100">
             Metrics
+          </Link>
+          <Link
+            href="/inbox"
+            className="text-sm text-neutral-400 hover:text-neutral-100"
+            data-testid="nav-inbox"
+          >
+            Inbox
+            {inbox.count ? (
+              <span className="ml-1 rounded-full bg-amber-600 px-1.5 py-0.5 text-[10px] font-semibold text-neutral-950">
+                {inbox.count}
+              </span>
+            ) : null}
           </Link>
           <Link href="/digest" className="text-sm text-neutral-400 hover:text-neutral-100">
             Digest

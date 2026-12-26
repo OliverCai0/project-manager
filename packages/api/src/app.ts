@@ -64,6 +64,7 @@ import {
   listRevisions,
   updateDocument,
 } from "./services/documents";
+import { computeInbox } from "./services/inbox";
 import {
   addComment,
   addDependency,
@@ -476,6 +477,8 @@ export function createApi(opts: CreateApiOptions) {
     const days = Number(c.req.query("days") ?? 7);
     return c.json(await computeMetrics(opts.getDb(), { days: Number.isFinite(days) ? days : 7 }));
   });
+
+  app.get("/inbox", read, async (c) => c.json(await computeInbox(opts.getDb())));
 
   app.get("/digest", read, async (c) => c.json(await computeDigest(opts.getDb())));
 
