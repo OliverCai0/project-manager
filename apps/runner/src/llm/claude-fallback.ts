@@ -39,7 +39,7 @@ export async function draftIssueViaClaude(
   const run = deps.exec ?? exec;
   const r = await run(CLAUDE_BIN(), ["-p", buildFallbackPrompt(conversation), "--allowedTools", ""], {
     cwd: process.cwd(),
-    env: claudeEnv(),
+    env: await claudeEnv(),
     timeoutMs: deps.timeoutMs ?? 60_000,
   });
   if (r.code !== 0) {
@@ -71,7 +71,7 @@ export async function chatReplyViaClaude(
   const r = await run(
     CLAUDE_BIN(),
     ["-p", buildChatFallbackPrompt(conversation, system), "--allowedTools", ""],
-    { cwd: process.cwd(), env: claudeEnv(), timeoutMs: deps.timeoutMs ?? 60_000 },
+    { cwd: process.cwd(), env: await claudeEnv(), timeoutMs: deps.timeoutMs ?? 60_000 },
   );
   if (r.code !== 0) {
     throw new Error(`claude -p fallback failed (exit ${r.code}): ${r.tail.slice(-500)}`);

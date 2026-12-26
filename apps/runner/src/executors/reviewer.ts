@@ -181,7 +181,7 @@ export async function claudeReviewStep(
   try {
     const r = await exec(CLAUDE_BIN(), args, {
       cwd: dir,
-      env: claudeEnv({ PM_ISSUE_REF: ctx.issue.ref }),
+      env: await claudeEnv({ PM_ISSUE_REF: ctx.issue.ref }),
       signal: ctx.signal,
       timeoutMs: Number(process.env.PM_REVIEW_TIMEOUT_MS ?? 20 * 60_000),
       onLine: (line, stream) => {

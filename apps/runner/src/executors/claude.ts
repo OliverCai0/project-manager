@@ -11,7 +11,7 @@ import type { Issue, ResolvedAgentProfile } from "@pm/sdk";
 import type { Executor, RunContext } from "../types";
 import { exec } from "../workspace/exec";
 import { type AgentStepResult, type PipelineDeps, runPipeline } from "../workspace/pipeline";
-import { CLAUDE_BIN, claudeEnv } from "./claude-cli";
+import { CLAUDE_BIN, claudeEnv, readClaudeOauthToken } from "./claude-cli";
 import { isAuthError, parseFinalMessage, parseStreamLine, type StreamState } from "./claude-stream";
 import { claudeReviewStep } from "./reviewer";
 
@@ -147,23 +147,29 @@ export function buildPrompt(
   ].join("\n");
 }
 
-/** Preflight: is the CLI installed and logged in? Returns a problem string or null. */
+/** Preflight: is the CLI installed and logged in (interactively or via a long-lived oauth token)? */
 export async function preflight(): Promise<string | null> {
+  const { token, problem: tokenProblem } = await readClaudeOauthToken();
+  if (tokenProblem) return tokenProblem;
   try {
     // Under launchd the first keychain read can block on a macOS permission dialog: never hang.
     const timeoutMs = Number(process.env.PM_PREFLIGHT_TIMEOUT_MS ?? 20_000);
     const started = Date.now();
     const r = await exec(CLAUDE_BIN(), ["auth", "status"], {
       cwd: process.cwd(),
-      env: claudeEnv(),
+      env: await claudeEnv(),
       timeoutMs,
     });
     if (r.code !== 0 && Date.now() - started >= timeoutMs - 50) {
       return `claude auth status timed out after ${Math.round(timeoutMs / 1000)}s (macOS keychain permission dialog waiting for "Always Allow"?)`;
     }
     const status = JSON.parse(r.stdout || "{}") as { loggedIn?: boolean };
-    if (!status.loggedIn)
-      return "claude CLI is not logged in (run `claude` then /login with your subscription)";
+    if (!status.loggedIn) {
+      // A configured token that still fails is a distinct, owner-actionable problem from "never logged in".
+      return token
+        ? "Claude auth: token expired/invalid — run `claude setup-token` and update the keychain entry or token file"
+        : "claude CLI is not logged in (run `claude` then /login with your subscription)";
+    }
     return null;
   } catch (err) {
     return `claude CLI unavailable: ${err instanceof Error ? err.message : String(err)}`;
@@ -226,7 +232,7 @@ export async function claudeAgentStep(ctx: RunContext, dir: string): Promise<Age
   try {
     const r = await exec(CLAUDE_BIN(), args, {
       cwd: dir,
-      env: claudeEnv({ PM_ISSUE_REF: ctx.issue.ref }),
+      env: await claudeEnv({ PM_ISSUE_REF: ctx.issue.ref }),
       signal: ctx.signal,
       timeoutMs: invocation.timeoutMs,
       stallMs: invocation.stallMs,
