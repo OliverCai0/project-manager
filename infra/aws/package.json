@@ -1,0 +1,14 @@
+{
+  "name": "@pm/infra-aws",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AWS CloudFormation template for Project Manager runner infrastructure, with static policy assertions.",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "vitest": "5.1.2"
+  }
+}
