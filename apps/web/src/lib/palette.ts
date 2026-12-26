@@ -32,6 +32,7 @@ export function parseRef(query: string): string | null {
 export function navCommands(apps: PaletteApp[]): PaletteResult[] {
   const global: PaletteResult[] = [
     { id: "nav:home", kind: "nav", label: "All issues", href: "/" },
+    { id: "nav:inbox", kind: "nav", label: "Inbox", href: "/inbox" },
     { id: "nav:digest", kind: "nav", label: "Daily digest", href: "/digest" },
     { id: "nav:metrics", kind: "nav", label: "Metrics", href: "/metrics" },
     { id: "nav:alerts", kind: "nav", label: "Alerts", href: "/alerts" },

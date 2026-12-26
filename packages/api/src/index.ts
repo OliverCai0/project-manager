@@ -31,6 +31,7 @@ export {
   updateDocument,
   upsertDocument,
 } from "./services/documents";
+export { computeInbox, describeAction, type Inbox } from "./services/inbox";
 export {
   addComment,
   createIssue,
